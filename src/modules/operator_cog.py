@@ -1,0 +1,415 @@
+"""Module #2: Permission-Gated AI Server Operator & Human-Like Conversational Chat Cog."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import defaultdict, deque
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+from sqlalchemy import select
+
+from src.db.models import LevelConfig, LevelReward, OperatorAuditLog
+from src.db.repository import (
+    append_conversation_memory,
+    get_daily_ai_totals,
+    get_or_create_guild,
+    get_or_create_style_profile,
+    get_recent_conversation,
+    is_module_enabled,
+)
+from src.operator import (
+    OperatorPreviewView,
+    build_guild_context_summary,
+    export_tool_schemas_for_llm,
+    revert_snapshot,
+    validate_tool_calls,
+)
+from src.persona import (
+    analyze_chat_messages,
+    build_chat_system_prompt,
+    build_operator_system_prompt,
+    sanitize_human_reply,
+)
+from src.security import (
+    AuthContext,
+    check_off_topic_personal_work,
+    is_operator_authorized,
+    is_public_ai_authorized,
+    neutralize_mass_pings,
+)
+from src.security.guards import wrap_untrusted_context
+
+
+def _make_auth_ctx(interaction: discord.Interaction | discord.Message) -> AuthContext:
+    if isinstance(interaction, discord.Interaction):
+        user = interaction.user
+        guild = interaction.guild
+        ch = interaction.channel
+    else:
+        user = interaction.author
+        guild = interaction.guild
+        ch = interaction.channel
+
+    role_ids = {r.id for r in user.roles} if isinstance(user, discord.Member) else set()
+    perms = user.guild_permissions if isinstance(user, discord.Member) else discord.Permissions.none()
+    return AuthContext(
+        user_id=user.id,
+        guild_id=guild.id if guild else None,
+        guild_owner_id=guild.owner_id if guild else None,
+        role_ids=role_ids,
+        channel_id=ch.id if ch else None,
+        is_dm=guild is None,
+        has_manage_guild=perms.manage_guild,
+        has_administrator=perms.administrator,
+    )
+
+
+class OperatorCog(commands.Cog):
+    """Natural-language server operator (/do, /undo) and human-like chat persona."""
+
+    def __init__(self, bot) -> None:
+        self.bot = bot
+        self._style_buffers: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=80))
+        self._style_msg_counts: dict[int, int] = defaultdict(int)
+
+    @app_commands.command(name="do", description="Tell the bot what to build, fix, or configure in your server.")
+    @app_commands.guild_only()
+    @app_commands.describe(instruction="Plain-English instruction (e.g. 'create a VIP category and fix level roles')")
+    async def do_cmd(self, interaction: discord.Interaction, instruction: str) -> None:
+        assert interaction.guild is not None
+        assert isinstance(interaction.user, discord.Member)
+        auth = _make_auth_ctx(interaction)
+
+        async with self.bot.db.session() as session:
+            if not await is_module_enabled(session, interaction.guild.id, "ai_operator"):
+                await interaction.response.send_message("The AI Operator module is turned off in `/features`.", ephemeral=True)
+                return
+            gcfg = await get_or_create_guild(session, interaction.guild.id)
+            ok, reason = is_operator_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await interaction.response.send_message(reason, ephemeral=True)
+                return
+
+            budget = await self.bot.budget_limiter.check_and_prepare(
+                session, interaction.guild.id, interaction.user.id, is_privileged=True, prompt_text=instruction
+            )
+            if not budget.allowed:
+                await interaction.response.send_message(budget.reason, ephemeral=True)
+                return
+
+            await interaction.response.defer(thinking=True)
+
+            lvl_cfg = await session.get(LevelConfig, interaction.guild.id)
+            rewards = list(
+                (await session.execute(select(LevelReward).where(LevelReward.guild_id == interaction.guild.id)))
+                .scalars()
+                .all()
+            )
+            bot_member = interaction.guild.me
+            if bot_member is None:
+                await interaction.followup.send("Bot member is not ready yet.")
+                return
+
+            context_txt = build_guild_context_summary(interaction.guild, bot_member, lvl_cfg, rewards)
+            sys_prompt = build_operator_system_prompt(interaction.guild.name)
+            user_prompt = f"Server Context:\n{context_txt}\n\nAdmin Request:\n{instruction}"
+
+            ai_resp = await self.bot.ai_provider.plan_tools(
+                sys_prompt,
+                user_prompt,
+                export_tool_schemas_for_llm(instruction=instruction),
+            )
+            await self.bot.budget_limiter.record_usage(
+                session,
+                interaction.guild.id,
+                interaction.user.id,
+                ai_resp.provider,
+                ai_resp.model,
+                ai_resp.input_tokens,
+                ai_resp.output_tokens,
+            )
+
+            if not ai_resp.tool_calls:
+                reply = self.bot.scrubber.scrub(sanitize_human_reply(ai_resp.text))
+                await interaction.followup.send(reply)
+                return
+
+            report = validate_tool_calls(interaction.guild, bot_member, ai_resp.tool_calls)
+            if not report.valid:
+                errs = "\n".join(f"• {e}" for e in report.errors)
+                await interaction.followup.send(f"Hit a snag before running that:\n{errs}")
+                return
+
+            audit = OperatorAuditLog(
+                guild_id=interaction.guild.id,
+                actor_user_id=interaction.user.id,
+                prompt_text=instruction,
+                planned_tools_json=json.dumps(
+                    [{"name": s.tool_name, "args": s.args.model_dump()} for s in report.steps]
+                ),
+                status="previewed",
+            )
+            session.add(audit)
+            await session.flush()
+
+            summary = self.bot.scrubber.scrub(sanitize_human_reply(ai_resp.text))
+            view = OperatorPreviewView(
+                bot=self.bot,
+                requester_id=interaction.user.id,
+                guild_id=interaction.guild.id,
+                prompt_text=instruction,
+                summary=summary,
+                report=report,
+                audit_log_id=audit.id,
+            )
+            await interaction.followup.send(view=view)
+
+    @app_commands.command(name="undo", description="Revert the last AI Operator change using its saved snapshot.")
+    @app_commands.guild_only()
+    async def undo_cmd(self, interaction: discord.Interaction, snapshot_id: int | None = None) -> None:
+        assert interaction.guild is not None
+        auth = _make_auth_ctx(interaction)
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(session, interaction.guild.id)
+            ok, reason = is_operator_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await interaction.response.send_message(reason, ephemeral=True)
+                return
+            await interaction.response.defer(thinking=True)
+            reverted_ok, msg = await revert_snapshot(session, interaction.guild, snapshot_id)
+        await interaction.followup.send(msg if reverted_ok else f"Couldn't undo: {msg}")
+
+    persona_group = app_commands.Group(
+        name="persona",
+        description="Control how human-like the bot sounds and sync its slang to this server.",
+        guild_only=True,
+    )
+
+    @persona_group.command(name="tone", description="Set the bot's conversational personality preset.")
+    @app_commands.choices(
+        preset=[
+            app_commands.Choice(name="Natural Co-Admin (Default)", value="natural"),
+            app_commands.Choice(name="Chill Community Regular", value="chill"),
+            app_commands.Choice(name="Mirror Server Chat Style", value="mirror"),
+            app_commands.Choice(name="Professional & Direct", value="professional"),
+            app_commands.Choice(name="Custom Vibe", value="custom"),
+        ]
+    )
+    async def persona_tone(
+        self,
+        interaction: discord.Interaction,
+        preset: str,
+        custom_note: str | None = None,
+    ) -> None:
+        assert interaction.guild is not None
+        auth = _make_auth_ctx(interaction)
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(session, interaction.guild.id)
+            ok, reason = is_operator_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await interaction.response.send_message(reason, ephemeral=True)
+                return
+            gcfg.persona_preset = preset
+            if custom_note is not None:
+                gcfg.custom_persona_prompt = custom_note[:300]
+        await interaction.response.send_message(f"Persona updated to **{preset}**.", ephemeral=True)
+
+    @persona_group.command(name="language", description="Set how casual/edgy the bot's slang can get.")
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="Clean (No swearing)", value="clean"),
+            app_commands.Choice(name="Casual Slang (Light conversational swearing)", value="casual_slang"),
+            app_commands.Choice(name="Unfiltered Vibe (Matches server slang; slurs/abuse still blocked)", value="unfiltered_vibe"),
+        ]
+    )
+    async def persona_language(self, interaction: discord.Interaction, mode: str) -> None:
+        assert interaction.guild is not None
+        auth = _make_auth_ctx(interaction)
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(session, interaction.guild.id)
+            ok, reason = is_operator_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await interaction.response.send_message(reason, ephemeral=True)
+                return
+            gcfg.profanity_mode = mode
+            prof = await get_or_create_style_profile(session, interaction.guild.id)
+            prof.profanity_mode = mode
+        await interaction.response.send_message(f"Language mode set to `{mode}`.", ephemeral=True)
+
+    @persona_group.command(name="sync-style", description="Analyze recent public chat here so the bot matches server slang & cadence.")
+    async def persona_sync_style(self, interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        if not isinstance(interaction.channel, discord.TextChannel):
+            await interaction.response.send_message("Run this in a normal text channel.", ephemeral=True)
+            return
+        auth = _make_auth_ctx(interaction)
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(session, interaction.guild.id)
+            ok, reason = is_operator_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await interaction.response.send_message(reason, ephemeral=True)
+                return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        msgs = [m.content async for m in interaction.channel.history(limit=120) if not m.author.bot and m.content]
+        snap = analyze_chat_messages(msgs)
+        async with self.bot.db.session() as session:
+            prof = await get_or_create_style_profile(session, interaction.guild.id)
+            prof.casing_style = snap.casing_style
+            prof.punctuation_style = snap.punctuation_style
+            prof.avg_words = snap.avg_words
+            prof.top_slang_json = json.dumps(snap.top_slang)
+            prof.top_emotes_json = json.dumps(snap.top_emotes)
+            prof.sample_count = snap.sample_count
+        await interaction.followup.send(
+            f"Synced style from `{snap.sample_count}` messages: `{snap.to_summary_line()}`",
+            ephemeral=True,
+        )
+
+    @persona_group.command(name="reset-style", description="Clear learned server slang profile.")
+    async def persona_reset_style(self, interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        auth = _make_auth_ctx(interaction)
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(session, interaction.guild.id)
+            ok, reason = is_operator_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await interaction.response.send_message(reason, ephemeral=True)
+                return
+            prof = await get_or_create_style_profile(session, interaction.guild.id)
+            prof.casing_style = "mixed"
+            prof.punctuation_style = "light"
+            prof.top_slang_json = "[]"
+            prof.top_emotes_json = "[]"
+            prof.sample_count = 0
+        await interaction.response.send_message("Cleared learned style profile.", ephemeral=True)
+
+    @app_commands.command(name="ai-budget", description="Check today's AI token & cost usage and safety access mode.")
+    @app_commands.guild_only()
+    async def ai_budget_cmd(self, interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(session, interaction.guild.id)
+            tokens, usd = await get_daily_ai_totals(session)
+        await interaction.response.send_message(
+            f"**AI Safety & Budget Status**\n"
+            f"• Access Mode: `{gcfg.ai_access_mode}` · Provider: `{self.bot.settings.ai_provider}` (`{self.bot.settings.ai_model}`)\n"
+            f"• Last 24h Usage: `{tokens:,}` / `{self.bot.settings.ai_daily_token_cap:,}` tokens · "
+            f"`${usd:.4f}` / `${self.bot.settings.ai_daily_budget_usd:.2f}`",
+            ephemeral=True,
+        )
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        if message.author.bot or self.bot.user is None:
+            return
+        if message.guild is not None and message.content and not message.content.startswith(("/", "!")):
+            gid = message.guild.id
+            self._style_buffers[gid].append(message.content[:200])
+            self._style_msg_counts[gid] += 1
+            if self._style_msg_counts[gid] >= 50:
+                self._style_msg_counts[gid] = 0
+                snap = analyze_chat_messages(list(self._style_buffers[gid]))
+                if snap.sample_count > 0:
+                    async with self.bot.db.session() as session:
+                        prof = await get_or_create_style_profile(session, gid)
+                        prof.casing_style = snap.casing_style
+                        prof.punctuation_style = snap.punctuation_style
+                        prof.avg_words = snap.avg_words
+                        prof.top_slang_json = json.dumps(snap.top_slang)
+                        prof.top_emotes_json = json.dumps(snap.top_emotes)
+                        prof.sample_count = snap.sample_count
+
+        if self.bot.user not in message.mentions and message.guild is not None:
+            return
+
+        cleaned = re.sub(rf"<@!?{self.bot.user.id}>", "", message.content).strip()
+        if not cleaned:
+            cleaned = "hey"
+
+        auth = _make_auth_ctx(message)
+        if message.guild is None:
+            ok, reason = is_public_ai_authorized(auth, self.bot.settings, None)
+            if not ok:
+                await message.reply(reason, mention_author=False)
+                return
+            return
+
+        async with self.bot.db.session() as session:
+            if not await is_module_enabled(session, message.guild.id, "ai_operator"):
+                return
+            gcfg = await get_or_create_guild(session, message.guild.id)
+            ok, reason = is_public_ai_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await message.reply(reason, mention_author=False)
+                return
+
+            is_priv, _ = is_operator_authorized(auth, self.bot.settings, gcfg)
+            blocked_personal, refusal = check_off_topic_personal_work(cleaned, is_priv)
+            if blocked_personal:
+                await self.bot.budget_limiter.record_usage(
+                    session, message.guild.id, message.author.id, self.bot.settings.ai_provider,
+                    self.bot.settings.ai_model, 0, 0, blocked_reason="off_topic_personal_work"
+                )
+                await message.reply(refusal, mention_author=False)
+                return
+
+            budget = await self.bot.budget_limiter.check_and_prepare(
+                session, message.guild.id, message.author.id, is_privileged=is_priv, prompt_text=cleaned
+            )
+            if not budget.allowed:
+                await self.bot.budget_limiter.record_usage(
+                    session, message.guild.id, message.author.id, self.bot.settings.ai_provider,
+                    self.bot.settings.ai_model, 0, 0, blocked_reason="rate_or_budget"
+                )
+                await message.reply(budget.reason, mention_author=False)
+                return
+
+            style = await get_or_create_style_profile(session, message.guild.id)
+            history = await get_recent_conversation(session, message.guild.id, message.channel.id, limit=6)
+            messages_payload = [
+                {
+                    "role": h.role,
+                    "content": wrap_untrusted_context(h.author_name, h.content) if h.role == "user" else h.content,
+                }
+                for h in history
+            ]
+            messages_payload.append({"role": "user", "content": wrap_untrusted_context(message.author.display_name, cleaned)})
+
+            sys_prompt = build_chat_system_prompt(message.guild.name, gcfg, style, is_priv)
+            ai_resp = await self.bot.ai_provider.chat(
+                sys_prompt,
+                messages_payload,
+                budget.max_output_tokens,
+            )
+            await self.bot.budget_limiter.record_usage(
+                session,
+                message.guild.id,
+                message.author.id,
+                ai_resp.provider,
+                ai_resp.model,
+                ai_resp.input_tokens,
+                ai_resp.output_tokens,
+            )
+
+            reply = sanitize_human_reply(ai_resp.text, casing_style=style.casing_style)
+            reply = neutralize_mass_pings(reply, allow_role_pings=False)
+            reply = self.bot.scrubber.scrub(reply)
+
+            await append_conversation_memory(
+                session, message.guild.id, message.channel.id, message.author.id,
+                message.author.display_name, "user", cleaned
+            )
+            await append_conversation_memory(
+                session, message.guild.id, message.channel.id, self.bot.user.id,
+                "Omni", "assistant", reply
+            )
+
+        await message.reply(reply[:1900], mention_author=False)
+
+
+async def setup(bot) -> None:
+    await bot.add_cog(OperatorCog(bot))

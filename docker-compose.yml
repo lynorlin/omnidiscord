@@ -1,0 +1,13 @@
+services:
+  omnidiscord-bot:
+    build: .
+    container_name: omnidiscord-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./transcripts:/app/transcripts
+    ports:
+      - "127.0.0.1:8080:8080"

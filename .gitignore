@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets & local runtime data
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+data/
+logs/
+transcripts/
+backups/
+*.db
+*.sqlite
+*.sqlite3
+*.mp3
+*.ogg
+*.wav
