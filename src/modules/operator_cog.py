@@ -77,6 +77,7 @@ class OperatorCog(commands.Cog):
 
     @app_commands.command(name="do", description="Tell the bot what to build, fix, or configure in your server.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(instruction="Plain-English instruction (e.g. 'create a VIP category and fix level roles')")
     async def do_cmd(self, interaction: discord.Interaction, instruction: str) -> None:
         assert interaction.guild is not None
@@ -169,6 +170,7 @@ class OperatorCog(commands.Cog):
 
     @app_commands.command(name="undo", description="Revert the last AI Operator change using its saved snapshot.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
     async def undo_cmd(self, interaction: discord.Interaction, snapshot_id: int | None = None) -> None:
         assert interaction.guild is not None
         auth = _make_auth_ctx(interaction)
@@ -186,6 +188,7 @@ class OperatorCog(commands.Cog):
         name="persona",
         description="Control how human-like the bot sounds and sync its slang to this server.",
         guild_only=True,
+        default_permissions=discord.Permissions(administrator=True),
     )
 
     @persona_group.command(name="tone", description="Set the bot's conversational personality preset.")
@@ -286,6 +289,46 @@ class OperatorCog(commands.Cog):
             prof.top_emotes_json = "[]"
             prof.sample_count = 0
         await interaction.response.send_message("Cleared learned style profile.", ephemeral=True)
+
+    @app_commands.command(name="ai-access", description="Control who is allowed to chat with the bot (server-wide, channel-only, or admin-only).")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="Everyone in Server (Rate-Limited Safe Chat)", value="all_members"),
+            app_commands.Choice(name="Only Specific Channel(s)", value="channel_scoped"),
+            app_commands.Choice(name="Trusted Roles Only", value="trusted_roles"),
+            app_commands.Choice(name="Admins / Owners Only", value="owner_only"),
+        ]
+    )
+    async def ai_access_cmd(
+        self,
+        interaction: discord.Interaction,
+        mode: str,
+        channel: discord.TextChannel | None = None,
+    ) -> None:
+        assert interaction.guild is not None
+        auth = _make_auth_ctx(interaction)
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(session, interaction.guild.id)
+            ok, reason = is_operator_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await interaction.response.send_message(reason, ephemeral=True)
+                return
+            gcfg.ai_access_mode = mode
+            if channel is not None:
+                try:
+                    existing = [int(x) for x in json.loads(gcfg.ai_allowed_channel_ids_json or "[]")]
+                except (ValueError, TypeError):
+                    existing = []
+                if channel.id not in existing:
+                    existing.append(channel.id)
+                gcfg.ai_allowed_channel_ids_json = json.dumps(existing)
+        extra = f" (added <#{channel.id}>)" if channel else ""
+        await interaction.response.send_message(
+            f"AI chat access updated to `{mode}`{extra}. Admin `/do` and dangerous commands remain locked to Admins/Owners.",
+            ephemeral=True,
+        )
 
     @app_commands.command(name="ai-budget", description="Check today's AI token & cost usage and safety access mode.")
     @app_commands.guild_only()

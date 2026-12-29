@@ -161,6 +161,7 @@ class SpeechCog(commands.Cog):
 
     @app_commands.command(name="tts-setup", description="Configure the bot's TTS voice, No-Mic VC bridge, and voice-note transcriber.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.checks.has_permissions(manage_guild=True)
     @app_commands.choices(voice=[app_commands.Choice(name=label, value=val) for label, val in VOICE_CHOICES])
     async def tts_setup_cmd(

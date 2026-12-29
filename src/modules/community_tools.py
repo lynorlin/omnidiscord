@@ -103,6 +103,7 @@ class CommunityToolsCog(commands.Cog):
 
     @app_commands.command(name="autoresponder-add", description="Add an automatic keyword or regex reply.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.checks.has_permissions(manage_guild=True)
     @app_commands.choices(
         match_type=[
@@ -297,6 +298,7 @@ class CommunityToolsCog(commands.Cog):
     # --- Server Blueprints ---
     @app_commands.command(name="blueprint", description="Preview or apply a full server channel & role blueprint.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
     @app_commands.choices(
         template=[

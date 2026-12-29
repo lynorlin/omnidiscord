@@ -124,6 +124,7 @@ class RolesCog(commands.Cog):
 
     @app_commands.command(name="role-menu", description="Post a button or dropdown role menu in this channel.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_roles=True)
     @app_commands.checks.has_permissions(manage_roles=True)
     @app_commands.choices(
         mode=[app_commands.Choice(name="Buttons", value="button"), app_commands.Choice(name="Dropdown", value="select")],
@@ -170,6 +171,7 @@ class RolesCog(commands.Cog):
 
     @app_commands.command(name="verify-gate", description="Post a 1-click Member Verification button in this channel.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_roles=True)
     @app_commands.checks.has_permissions(manage_roles=True)
     async def verify_gate_cmd(
         self,

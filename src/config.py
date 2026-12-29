@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     ollama_model: str = Field(default="llama3.2")
 
     # Security & AI budget guardrails
-    ai_access_mode: Literal["owner_only", "trusted_roles", "channel_scoped"] = "owner_only"
+    ai_access_mode: Literal["all_members", "owner_only", "trusted_roles", "channel_scoped"] = "all_members"
     ai_allowed_channel_ids: str = Field(default="")
     ai_allow_dms: bool = False
     ai_daily_token_cap: int = Field(default=250_000, ge=0)

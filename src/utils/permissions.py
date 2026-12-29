@@ -36,6 +36,22 @@ def can_bot_moderate_member(bot_member: discord.Member, target: discord.Member) 
     return True, "ok"
 
 
+def can_actor_moderate_member(actor: discord.Member, target: discord.Member) -> tuple[bool, str]:
+    """Ensure only the server owner or a moderator strictly above the target's top role can moderate them."""
+    if target.id == actor.id:
+        return False, "You can't moderate yourself."
+    if actor.id == actor.guild.owner_id:
+        return True, "ok"
+    if target.id == actor.guild.owner_id:
+        return False, "Only the Server Owner sits above the Server Owner."
+    if actor.top_role.position <= target.top_role.position:
+        return (
+            False,
+            f"You can only moderate members whose highest role sits **below** yours (`@{target.top_role.name}` is equal to or above `@{actor.top_role.name}`).",
+        )
+    return True, "ok"
+
+
 def explain_channel_permissions(
     member: discord.Member,
     channel: discord.abc.GuildChannel,

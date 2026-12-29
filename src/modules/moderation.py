@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 
 from src.db.models import EscalationRule, ModCase
 from src.db.repository import get_or_create_guild, is_module_enabled
-from src.utils.permissions import can_bot_moderate_member
+from src.utils.permissions import can_actor_moderate_member, can_bot_moderate_member
 from src.workflows import WorkflowContext
 
 
@@ -58,9 +58,15 @@ class ModerationCog(commands.Cog):
 
     @app_commands.command(name="warn", description="Warn a member and check automatic escalation thresholds.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.has_permissions(moderate_members=True)
     async def warn_cmd(self, interaction: discord.Interaction, member: discord.Member, reason: str = "Rule violation") -> None:
         assert interaction.guild is not None
+        assert isinstance(interaction.user, discord.Member)
+        actor_ok, actor_msg = can_actor_moderate_member(interaction.user, member)
+        if not actor_ok:
+            await interaction.response.send_message(actor_msg, ephemeral=True)
+            return
         case_num = await self._record_case(interaction.guild, "warn", member.id, interaction.user.id, reason)
         extra = ""
         async with self.bot.db.session() as session:
@@ -101,11 +107,17 @@ class ModerationCog(commands.Cog):
 
     @app_commands.command(name="timeout", description="Timeout a member for a number of minutes (0 to clear).")
     @app_commands.guild_only()
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.has_permissions(moderate_members=True)
     async def timeout_cmd(
         self, interaction: discord.Interaction, member: discord.Member, minutes: int = 10, reason: str = "Moderator timeout"
     ) -> None:
         assert interaction.guild is not None
+        assert isinstance(interaction.user, discord.Member)
+        actor_ok, actor_msg = can_actor_moderate_member(interaction.user, member)
+        if not actor_ok:
+            await interaction.response.send_message(actor_msg, ephemeral=True)
+            return
         if interaction.guild.me:
             ok, msg = can_bot_moderate_member(interaction.guild.me, member)
             if not ok:
@@ -118,9 +130,15 @@ class ModerationCog(commands.Cog):
 
     @app_commands.command(name="kick", description="Kick a member from the server.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(kick_members=True)
     @app_commands.checks.has_permissions(kick_members=True)
     async def kick_cmd(self, interaction: discord.Interaction, member: discord.Member, reason: str = "Kicked by moderator") -> None:
         assert interaction.guild is not None
+        assert isinstance(interaction.user, discord.Member)
+        actor_ok, actor_msg = can_actor_moderate_member(interaction.user, member)
+        if not actor_ok:
+            await interaction.response.send_message(actor_msg, ephemeral=True)
+            return
         if interaction.guild.me:
             ok, msg = can_bot_moderate_member(interaction.guild.me, member)
             if not ok:
@@ -132,11 +150,17 @@ class ModerationCog(commands.Cog):
 
     @app_commands.command(name="ban", description="Ban a member from the server.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(ban_members=True)
     @app_commands.checks.has_permissions(ban_members=True)
     async def ban_cmd(
         self, interaction: discord.Interaction, member: discord.Member, reason: str = "Banned by moderator", delete_days: int = 0
     ) -> None:
         assert interaction.guild is not None
+        assert isinstance(interaction.user, discord.Member)
+        actor_ok, actor_msg = can_actor_moderate_member(interaction.user, member)
+        if not actor_ok:
+            await interaction.response.send_message(actor_msg, ephemeral=True)
+            return
         if interaction.guild.me:
             ok, msg = can_bot_moderate_member(interaction.guild.me, member)
             if not ok:
@@ -148,6 +172,7 @@ class ModerationCog(commands.Cog):
 
     @app_commands.command(name="purge", description="Delete recent messages in this channel (optionally filtered).")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_messages=True)
     @app_commands.checks.has_permissions(manage_messages=True)
     async def purge_cmd(
         self,
@@ -171,6 +196,7 @@ class ModerationCog(commands.Cog):
 
     @app_commands.command(name="cases", description="View moderation case history for a member.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.has_permissions(moderate_members=True)
     async def cases_cmd(self, interaction: discord.Interaction, member: discord.Member) -> None:
         assert interaction.guild is not None

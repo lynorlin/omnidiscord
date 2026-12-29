@@ -38,7 +38,7 @@ class GuildSettings(Base):
     trusted_admin_role_ids_json: Mapped[str] = mapped_column(Text, default="[]")
     trusted_ai_role_ids_json: Mapped[str] = mapped_column(Text, default="[]")
     ai_allowed_channel_ids_json: Mapped[str] = mapped_column(Text, default="[]")
-    ai_access_mode: Mapped[str] = mapped_column(String(32), default="owner_only")
+    ai_access_mode: Mapped[str] = mapped_column(String(32), default="all_members")
     require_confirm_for_operator: Mapped[bool] = mapped_column(Boolean, default=True)
     persona_preset: Mapped[str] = mapped_column(String(32), default="natural")
     profanity_mode: Mapped[str] = mapped_column(String(32), default="clean")

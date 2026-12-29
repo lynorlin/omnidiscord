@@ -46,6 +46,9 @@ def is_operator_authorized(
     if auth.guild_owner_id is not None and auth.user_id == auth.guild_owner_id:
         return True, "guild_owner"
 
+    if auth.has_administrator:
+        return True, "guild_administrator"
+
     if guild_cfg is not None:
         trusted_roles = _parse_json_int_set(guild_cfg.trusted_admin_role_ids_json)
         if auth.role_ids & trusted_roles:
@@ -53,7 +56,7 @@ def is_operator_authorized(
 
     return (
         False,
-        "Only the server owner, bot owner, or a whitelisted trusted-admin role can run `/do` changes.",
+        "Only the server owner, admins with Administrator power, bot owner, or a whitelisted trusted-admin role can run this command.",
     )
 
 
@@ -73,6 +76,9 @@ def is_public_ai_authorized(
         return True, op_reason
 
     mode = guild_cfg.ai_access_mode if guild_cfg else settings.ai_access_mode
+    if mode == "all_members":
+        return True, "all_members"
+
     if mode == "owner_only":
         return False, "AI chat is currently set to owner/admin-only mode."
 

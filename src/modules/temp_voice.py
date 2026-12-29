@@ -77,6 +77,7 @@ class TempVoiceCog(commands.Cog):
 
     @app_commands.command(name="tempvoice-setup", description="Set a 'Join to Create' voice lobby channel.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_channels=True)
     @app_commands.checks.has_permissions(manage_channels=True)
     async def tempvoice_setup(self, interaction: discord.Interaction, lobby_channel: discord.VoiceChannel) -> None:
         assert interaction.guild is not None

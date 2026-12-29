@@ -502,6 +502,7 @@ class GamesCog(commands.Cog):
 
     @app_commands.command(name="games-channel", description="Lock mini-games to one channel (or leave empty to allow anywhere).")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.checks.has_permissions(manage_guild=True)
     async def games_channel_cmd(
         self, interaction: discord.Interaction, channel: discord.TextChannel | None = None

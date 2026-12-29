@@ -64,6 +64,7 @@ class AnalyzerCog(commands.Cog):
         await interaction.response.send_message(report.to_markdown()[:1950], ephemeral=True)
 
     @analyze_group.command(name="server", description="Run a read-only server topology and permission leak audit.")
+    @app_commands.checks.has_permissions(manage_guild=True)
     async def analyze_server(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
         report = audit_server(interaction.guild)
@@ -120,6 +121,7 @@ class AnalyzerCog(commands.Cog):
 
     @app_commands.command(name="troubleshoot", description="One-click server health check with automatic security & role-sync fixes.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.checks.has_permissions(manage_guild=True)
     async def troubleshoot_cmd(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None

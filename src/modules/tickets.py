@@ -134,8 +134,30 @@ class TicketsCog(commands.Cog):
         )
         await interaction.response.send_message(f"Ticket created: <#{ch.id}>", ephemeral=True)
 
-    async def close_ticket_channel(self, interaction: discord.Interaction, reason: str = "Closed") -> None:
+    async def _authorize_ticket_channel(self, interaction: discord.Interaction) -> tuple[bool, Ticket | None]:
+        """Verify this interaction is inside an open ticket channel and caller is opener or staff."""
         if not isinstance(interaction.channel, discord.TextChannel) or interaction.guild is None:
+            await interaction.response.send_message("Run this inside a server text channel.", ephemeral=True)
+            return False, None
+        async with self.bot.db.session() as session:
+            t = (
+                await session.execute(
+                    select(Ticket).where(Ticket.channel_id == interaction.channel.id, Ticket.status == "open")
+                )
+            ).scalar_one_or_none()
+        if t is None:
+            await interaction.response.send_message("This command only works inside an open support ticket channel.", ephemeral=True)
+            return False, None
+        perms = interaction.user.guild_permissions if isinstance(interaction.user, discord.Member) else discord.Permissions.none()
+        is_staff = perms.administrator or perms.manage_guild or perms.manage_channels
+        if interaction.user.id != t.opener_user_id and not is_staff:
+            await interaction.response.send_message("Only the ticket opener or server staff can manage this ticket.", ephemeral=True)
+            return False, None
+        return True, t
+
+    async def close_ticket_channel(self, interaction: discord.Interaction, reason: str = "Closed") -> None:
+        ok, _ = await self._authorize_ticket_channel(interaction)
+        if not ok or not isinstance(interaction.channel, discord.TextChannel) or interaction.guild is None:
             return
         await interaction.response.defer()
         msgs = [m async for m in interaction.channel.history(limit=250, oldest_first=True)]
@@ -212,15 +234,19 @@ class TicketsCog(commands.Cog):
 
     @ticket_group.command(name="add", description="Add a member to this ticket channel.")
     async def ticket_add(self, interaction: discord.Interaction, member: discord.Member) -> None:
-        if isinstance(interaction.channel, discord.TextChannel):
-            await interaction.channel.set_permissions(member, view_channel=True, send_messages=True)
-            await interaction.response.send_message(f"Added {member.mention} to this ticket.")
+        ok, _ = await self._authorize_ticket_channel(interaction)
+        if not ok or not isinstance(interaction.channel, discord.TextChannel):
+            return
+        await interaction.channel.set_permissions(member, view_channel=True, send_messages=True)
+        await interaction.response.send_message(f"Added {member.mention} to this ticket.")
 
     @ticket_group.command(name="remove", description="Remove a member from this ticket channel.")
     async def ticket_remove(self, interaction: discord.Interaction, member: discord.Member) -> None:
-        if isinstance(interaction.channel, discord.TextChannel):
-            await interaction.channel.set_permissions(member, overwrite=None)
-            await interaction.response.send_message(f"Removed {member.mention} from this ticket.")
+        ok, _ = await self._authorize_ticket_channel(interaction)
+        if not ok or not isinstance(interaction.channel, discord.TextChannel):
+            return
+        await interaction.channel.set_permissions(member, overwrite=None)
+        await interaction.response.send_message(f"Removed {member.mention} from this ticket.")
 
     @ticket_group.command(name="close", description="Close this ticket and export its HTML transcript.")
     async def ticket_close(self, interaction: discord.Interaction, reason: str = "Resolved") -> None:

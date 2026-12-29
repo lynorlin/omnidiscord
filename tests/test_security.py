@@ -56,6 +56,37 @@ def test_operator_and_public_ai_auth_gates() -> None:
     admin_ctx = AuthContext(user_id=3003, guild_id=1, guild_owner_id=1001, role_ids={99}, channel_id=777, is_dm=False)
     assert is_operator_authorized(admin_ctx, settings, gcfg)[0]
 
+    # Member with Discord Administrator permission CAN run /do
+    discord_admin_ctx = AuthContext(
+        user_id=4004, guild_id=1, guild_owner_id=1001, role_ids={10}, channel_id=777, is_dm=False, has_administrator=True
+    )
+    assert is_operator_authorized(discord_admin_ctx, settings, gcfg)[0]
+
+    # Default/all_members mode lets any server member chat while still blocking /do
+    all_cfg = GuildSettings(guild_id=1, ai_access_mode="all_members")
+    assert is_public_ai_authorized(member_ctx, settings, all_cfg)[0]
+    assert not is_operator_authorized(member_ctx, settings, all_cfg)[0]
+
+
+def test_actor_moderation_hierarchy() -> None:
+    from types import SimpleNamespace
+
+    from src.utils.permissions import can_actor_moderate_member
+
+    guild = SimpleNamespace(owner_id=1)
+    owner = SimpleNamespace(id=1, guild=guild, top_role=SimpleNamespace(position=10, name="Owner"))
+    head_admin = SimpleNamespace(id=2, guild=guild, top_role=SimpleNamespace(position=8, name="Admin"))
+    mod = SimpleNamespace(id=3, guild=guild, top_role=SimpleNamespace(position=5, name="Mod"))
+    member = SimpleNamespace(id=4, guild=guild, top_role=SimpleNamespace(position=1, name="Member"))
+
+    assert can_actor_moderate_member(head_admin, mod)[0]  # type: ignore[arg-type]
+    assert can_actor_moderate_member(owner, head_admin)[0]  # type: ignore[arg-type]
+    assert can_actor_moderate_member(mod, member)[0]  # type: ignore[arg-type]
+    assert not can_actor_moderate_member(member, mod)[0]  # type: ignore[arg-type]
+    assert not can_actor_moderate_member(mod, head_admin)[0]  # type: ignore[arg-type]
+    assert not can_actor_moderate_member(mod, mod)[0]  # type: ignore[arg-type]
+    assert not can_actor_moderate_member(head_admin, owner)[0]  # type: ignore[arg-type]
+
 
 def test_off_topic_personal_work_and_ping_neutralization() -> None:
     blocked, _ = check_off_topic_personal_work("can you write my essay about World War 2?", is_privileged=False)

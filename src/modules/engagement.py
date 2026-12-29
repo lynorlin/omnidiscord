@@ -99,6 +99,7 @@ class EngagementCog(commands.Cog):
     # --- Giveaways & Native Polls ---
     @app_commands.command(name="giveaway", description="Start a timed giveaway with an instant Join button.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.checks.has_permissions(manage_guild=True)
     async def giveaway_cmd(
         self, interaction: discord.Interaction, prize: str, duration: str = "1h", winners: int = 1
@@ -147,6 +148,7 @@ class EngagementCog(commands.Cog):
     # --- Starboard ---
     @app_commands.command(name="starboard-setup", description="Set the #starboard channel and required star count.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.checks.has_permissions(manage_guild=True)
     async def starboard_setup(self, interaction: discord.Interaction, channel: discord.TextChannel, threshold: int = 3) -> None:
         assert interaction.guild is not None
@@ -378,6 +380,7 @@ class EngagementCog(commands.Cog):
 
     @app_commands.command(name="backup-create", description="Save a full JSON backup of channels, roles, and permissions.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
     async def backup_create_cmd(self, interaction: discord.Interaction, label: str = "Manual Backup") -> None:
         assert interaction.guild is not None

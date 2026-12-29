@@ -70,6 +70,10 @@ class OmniDiscordBot(commands.Bot):
         if isinstance(error, app_commands.MissingPermissions):
             perms = ", ".join(error.missing_permissions)
             msg = f"You need `{perms}` permission in this server to run that."
+        elif isinstance(error, app_commands.NoPrivateMessage):
+            msg = "Run that command inside a Discord server channel."
+        elif isinstance(error, app_commands.CheckFailure):
+            msg = "You don't have permission to use that command here."
         elif isinstance(error, app_commands.BotMissingPermissions):
             perms = ", ".join(error.missing_permissions)
             msg = f"I'm missing `{perms}` permission — grant that to my role in Server Settings and try again."

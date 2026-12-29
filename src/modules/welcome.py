@@ -24,6 +24,7 @@ class WelcomeCog(commands.Cog):
 
     @app_commands.command(name="welcome-setup", description="Configure welcome/goodbye channels, auto-role, and boost alerts.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.checks.has_permissions(manage_guild=True)
     async def welcome_setup(
         self,

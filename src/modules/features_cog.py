@@ -135,6 +135,7 @@ class FeaturesAndWorkflowsCog(commands.Cog):
 
     @app_commands.command(name="features", description="Open the interactive Feature Options Panel to toggle any module or preset.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.checks.has_permissions(manage_guild=True)
     async def features_cmd(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
@@ -145,6 +146,7 @@ class FeaturesAndWorkflowsCog(commands.Cog):
 
     @app_commands.command(name="preset", description="Apply a one-click server feature preset.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.checks.has_permissions(manage_guild=True)
     @app_commands.choices(
         name=[
