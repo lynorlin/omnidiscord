@@ -119,8 +119,9 @@ async def handle_edit_channel(ctx: ExecutionContext, args: EditChannelArgs) -> T
         kwargs["user_limit"] = args.user_limit
     if args.category_name_or_id is not None:
         cat = resolve_channel(ctx.guild, args.category_name_or_id)
-        if isinstance(cat, discord.CategoryChannel):
-            kwargs["category"] = cat
+        if not isinstance(cat, discord.CategoryChannel):
+            return ToolResult(False, f"Category `{args.category_name_or_id}` not found.")
+        kwargs["category"] = cat
 
     await ch.edit(**kwargs, reason=f"Operator edit by {ctx.actor.display_name}")  # type: ignore[arg-type]
     return ToolResult(True, f"Updated channel <#{ch.id}>.")

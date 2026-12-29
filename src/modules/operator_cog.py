@@ -42,6 +42,22 @@ from src.security import (
 )
 from src.security.guards import wrap_untrusted_context
 
+_ACTION_VERBS = re.compile(
+    r"\b(?:create|make|add|move|transfer|put|rename|edit|change|update|delete|remove|lock|unlock|"
+    r"set|fix|reorder|assign|give|take|timeout|mute|warn|kick|ban|unban|purge|clean|pin|unpin|undo|revert|setup|configure)\b",
+    re.IGNORECASE,
+)
+_SERVER_TARGETS = re.compile(
+    r"\b(?:channel|channels|category|categories|role|roles|permission|permissions|perms|overwrite|overwrites|"
+    r"slowmode|topic|thread|poll|level|levels|xp|automod|workflow|welcome|ticket|modlog|audit|server|member)\b|<#\d+>|<@&\d+>",
+    re.IGNORECASE,
+)
+
+
+def looks_like_operator_command(text: str) -> bool:
+    """Detect whether a direct message is asking the bot to execute a server admin action."""
+    return bool(_ACTION_VERBS.search(text) and _SERVER_TARGETS.search(text))
+
 
 def _make_auth_ctx(interaction: discord.Interaction | discord.Message) -> AuthContext:
     if isinstance(interaction, discord.Interaction):
@@ -75,6 +91,74 @@ class OperatorCog(commands.Cog):
         self._style_buffers: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=80))
         self._style_msg_counts: dict[int, int] = defaultdict(int)
 
+    async def _plan_operator_view(
+        self,
+        session,
+        guild: discord.Guild,
+        actor: discord.Member,
+        instruction: str,
+    ) -> tuple[str | None, OperatorPreviewView | None]:
+        """Plan tool calls, validate bot + actor hierarchy, and build a preview card."""
+        lvl_cfg = await session.get(LevelConfig, guild.id)
+        rewards = list(
+            (await session.execute(select(LevelReward).where(LevelReward.guild_id == guild.id))).scalars().all()
+        )
+        bot_member = guild.me
+        if bot_member is None:
+            return "Bot member is not ready yet.", None
+
+        context_txt = build_guild_context_summary(guild, bot_member, lvl_cfg, rewards)
+        sys_prompt = build_operator_system_prompt(guild.name)
+        user_prompt = f"Server Context:\n{context_txt}\n\nAdmin Request:\n{instruction}"
+
+        ai_resp = await self.bot.ai_provider.plan_tools(
+            sys_prompt,
+            user_prompt,
+            export_tool_schemas_for_llm(instruction=instruction),
+        )
+        await self.bot.budget_limiter.record_usage(
+            session,
+            guild.id,
+            actor.id,
+            ai_resp.provider,
+            ai_resp.model,
+            ai_resp.input_tokens,
+            ai_resp.output_tokens,
+        )
+
+        if not ai_resp.tool_calls:
+            reply = self.bot.scrubber.scrub(sanitize_human_reply(ai_resp.text))
+            return reply, None
+
+        report = validate_tool_calls(guild, bot_member, ai_resp.tool_calls, actor=actor)
+        if not report.valid:
+            errs = "\n".join(f"• {e}" for e in report.errors)
+            return f"Hit a snag before running that:\n{errs}", None
+
+        audit = OperatorAuditLog(
+            guild_id=guild.id,
+            actor_user_id=actor.id,
+            prompt_text=instruction,
+            planned_tools_json=json.dumps(
+                [{"name": s.tool_name, "args": s.args.model_dump()} for s in report.steps]
+            ),
+            status="previewed",
+        )
+        session.add(audit)
+        await session.flush()
+
+        summary = self.bot.scrubber.scrub(sanitize_human_reply(ai_resp.text))
+        view = OperatorPreviewView(
+            bot=self.bot,
+            requester_id=actor.id,
+            guild_id=guild.id,
+            prompt_text=instruction,
+            summary=summary,
+            report=report,
+            audit_log_id=audit.id,
+        )
+        return None, view
+
     @app_commands.command(name="do", description="Tell the bot what to build, fix, or configure in your server.")
     @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
@@ -102,71 +186,12 @@ class OperatorCog(commands.Cog):
                 return
 
             await interaction.response.defer(thinking=True)
+            err_or_text, view = await self._plan_operator_view(session, interaction.guild, interaction.user, instruction)
 
-            lvl_cfg = await session.get(LevelConfig, interaction.guild.id)
-            rewards = list(
-                (await session.execute(select(LevelReward).where(LevelReward.guild_id == interaction.guild.id)))
-                .scalars()
-                .all()
-            )
-            bot_member = interaction.guild.me
-            if bot_member is None:
-                await interaction.followup.send("Bot member is not ready yet.")
-                return
-
-            context_txt = build_guild_context_summary(interaction.guild, bot_member, lvl_cfg, rewards)
-            sys_prompt = build_operator_system_prompt(interaction.guild.name)
-            user_prompt = f"Server Context:\n{context_txt}\n\nAdmin Request:\n{instruction}"
-
-            ai_resp = await self.bot.ai_provider.plan_tools(
-                sys_prompt,
-                user_prompt,
-                export_tool_schemas_for_llm(instruction=instruction),
-            )
-            await self.bot.budget_limiter.record_usage(
-                session,
-                interaction.guild.id,
-                interaction.user.id,
-                ai_resp.provider,
-                ai_resp.model,
-                ai_resp.input_tokens,
-                ai_resp.output_tokens,
-            )
-
-            if not ai_resp.tool_calls:
-                reply = self.bot.scrubber.scrub(sanitize_human_reply(ai_resp.text))
-                await interaction.followup.send(reply)
-                return
-
-            report = validate_tool_calls(interaction.guild, bot_member, ai_resp.tool_calls)
-            if not report.valid:
-                errs = "\n".join(f"• {e}" for e in report.errors)
-                await interaction.followup.send(f"Hit a snag before running that:\n{errs}")
-                return
-
-            audit = OperatorAuditLog(
-                guild_id=interaction.guild.id,
-                actor_user_id=interaction.user.id,
-                prompt_text=instruction,
-                planned_tools_json=json.dumps(
-                    [{"name": s.tool_name, "args": s.args.model_dump()} for s in report.steps]
-                ),
-                status="previewed",
-            )
-            session.add(audit)
-            await session.flush()
-
-            summary = self.bot.scrubber.scrub(sanitize_human_reply(ai_resp.text))
-            view = OperatorPreviewView(
-                bot=self.bot,
-                requester_id=interaction.user.id,
-                guild_id=interaction.guild.id,
-                prompt_text=instruction,
-                summary=summary,
-                report=report,
-                audit_log_id=audit.id,
-            )
+        if view is not None:
             await interaction.followup.send(view=view)
+        else:
+            await interaction.followup.send(err_or_text or "No actionable steps were generated.")
 
     @app_commands.command(name="undo", description="Revert the last AI Operator change using its saved snapshot.")
     @app_commands.guild_only()
@@ -391,6 +416,30 @@ class OperatorCog(commands.Cog):
                 return
 
             is_priv, _ = is_operator_authorized(auth, self.bot.settings, gcfg)
+            if looks_like_operator_command(cleaned):
+                if not is_priv:
+                    await message.reply(
+                        "Only admins with Administrator power or the server owner can change server channels, roles, or settings.",
+                        mention_author=False,
+                    )
+                    return
+                if isinstance(message.author, discord.Member):
+                    budget = await self.bot.budget_limiter.check_and_prepare(
+                        session, message.guild.id, message.author.id, is_privileged=True, prompt_text=cleaned
+                    )
+                    if not budget.allowed:
+                        await message.reply(budget.reason, mention_author=False)
+                        return
+                    async with message.channel.typing():
+                        err_or_text, view = await self._plan_operator_view(
+                            session, message.guild, message.author, cleaned
+                        )
+                    if view is not None:
+                        await message.reply(view=view, mention_author=False)
+                    else:
+                        await message.reply((err_or_text or "No actionable steps were generated.")[:1900], mention_author=False)
+                    return
+
             blocked_personal, refusal = check_off_topic_personal_work(cleaned, is_priv)
             if blocked_personal:
                 await self.bot.budget_limiter.record_usage(

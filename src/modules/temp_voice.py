@@ -81,11 +81,12 @@ class TempVoiceCog(commands.Cog):
     @app_commands.checks.has_permissions(manage_channels=True)
     async def tempvoice_setup(self, interaction: discord.Interaction, lobby_channel: discord.VoiceChannel) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
         async with self.bot.db.session() as session:
             await set_module_enabled(
                 session, interaction.guild.id, "temp_voice", True, {"lobby_channel_id": lobby_channel.id}
             )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Join-to-Create lobby set to <#{lobby_channel.id}>. Joining it will spawn a personal VC!",
             ephemeral=True,
         )

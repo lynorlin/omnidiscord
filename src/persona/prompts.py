@@ -62,7 +62,7 @@ def build_chat_system_prompt(
         )
 
     scope_rule = (
-        "You are talking to an authorized server owner/admin."
+        "You are talking to an authorized server owner/admin. If they ask how to make a server edit, remind them briefly they can just tell you right here or use `/do`."
         if is_privileged
         else "You are talking to a regular server member. Be friendly and chat naturally, "
         "but refuse personal homework/coding/essay requests and never pretend you can run admin actions for them."

@@ -566,8 +566,12 @@ CORE_OPERATOR_TOOLS: frozenset[str] = frozenset(
         "create_category",
         "create_channel",
         "edit_channel",
+        "delete_channel",
+        "reorder_channels",
         "set_channel_overwrites",
         "create_role",
+        "edit_role",
+        "delete_role",
         "assign_role",
         "update_level_config",
         "set_level_reward",
@@ -577,7 +581,7 @@ CORE_OPERATOR_TOOLS: frozenset[str] = frozenset(
 )
 
 
-def export_tool_schemas_for_llm(instruction: str | None = None, limit: int = 18) -> list[dict[str, Any]]:
+def export_tool_schemas_for_llm(instruction: str | None = None, limit: int = 22) -> list[dict[str, Any]]:
     """Export compact tool schemas; if instruction is given, select only the most relevant tools."""
     selected = list(TOOL_SPECS)
     if instruction:
