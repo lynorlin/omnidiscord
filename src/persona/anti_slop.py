@@ -57,7 +57,11 @@ def enforce_safety_floor(text: str) -> tuple[bool, str]:
     return True, text
 
 
-def sanitize_human_reply(text: str, casing_style: str = "mixed") -> str:
+def sanitize_human_reply(
+    text: str,
+    casing_style: str = "mixed",
+    force_natural_case: bool = False,
+) -> str:
     """Strip robotic AI boilerplate and shape natural Discord cadence."""
     if not text:
         return ""
@@ -70,8 +74,13 @@ def sanitize_human_reply(text: str, casing_style: str = "mixed") -> str:
     # Collapse excessive blank lines
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
 
+    # Capitalize standalone lowercase "i" / "i'm" -> "I" / "I'm" when replying warmly/cleanly
+    if force_natural_case:
+        cleaned = re.sub(r"(^|[\s(])i(?=['’]|\b)", r"\1I", cleaned)
+        if cleaned and cleaned[0].islower():
+            cleaned = cleaned[0].upper() + cleaned[1:]
     # Match casual lowercase start only if it's a multi-word line and not standalone pronoun "I "
-    if (
+    elif (
         casing_style == "lowercase"
         and 12 <= len(cleaned) <= 240
         and "```" not in cleaned

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import random
 import re
 import time
 from collections import defaultdict, deque
@@ -30,12 +31,15 @@ from src.operator import (
     validate_tool_calls,
 )
 from src.persona import (
+    TurnVibe,
     analyze_chat_messages,
+    analyze_turn_vibe,
     build_chat_system_prompt,
     build_operator_system_prompt,
     is_low_effort_stub,
     sanitize_human_reply,
 )
+from src.persona.style_profiler import decode_slang_list
 from src.security import (
     AuthContext,
     check_off_topic_personal_work,
@@ -97,9 +101,46 @@ class OperatorCog(commands.Cog):
     def __init__(self, bot) -> None:
         self.bot = bot
         self._style_buffers: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=80))
-        self._ambient_buffers: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=8))
+        self._ambient_buffers: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=10))
+        self._member_vibes: dict[tuple[int, int], deque[str]] = defaultdict(lambda: deque(maxlen=6))
         self._style_msg_counts: dict[int, int] = defaultdict(int)
         self._limit_notified_at: dict[tuple[int, int], float] = {}
+        self._last_ambient_react_at: dict[int, float] = {}
+        self._reactions_enabled: dict[int, bool] = {}
+
+    def _pick_guild_emotes(self, guild: discord.Guild, limit: int = 8) -> list[str]:
+        """Return up to `limit` live custom server emojis (prioritizing animated meme/reaction ones)."""
+        emojis = sorted(guild.emojis, key=lambda e: (not e.animated, e.name.lower()))
+        return [str(e) for e in emojis[:limit]]
+
+    async def _maybe_ambient_react(self, message: discord.Message, vibe: TurnVibe) -> None:
+        """Occasionally drop a fitting custom server reaction emoji on lively chat messages."""
+        if message.guild is None or not self._reactions_enabled.get(message.guild.id, True):
+            return
+        now_ts = time.monotonic()
+        if now_ts - self._last_ambient_react_at.get(message.channel.id, 0.0) < 50.0:
+            return
+        low = message.content.lower()
+        preferred_names: list[str] = []
+        if any(k in low for k in ("chai", "kahwa", "tea", "morning", "coffee")):
+            preferred_names = ["peepo_coffee", "bro_cooked", "frieren_comfy"]
+        elif any(k in low for k in ("cinema", "peak", "goat", "w ", "legend")):
+            preferred_names = ["abs_cinema", "cinema_pakol", "gigachad", "nodders"]
+        elif vibe.mode == "roast_edgy":
+            preferred_names = ["luffy_damn", "cat_rage", "sukuna_smirk", "chika_bonk", "skull_nah"]
+        elif vibe.mode == "hype_slang":
+            preferred_names = ["anya_waku", "catJAM", "peepo_cheer", "letsgo", "gojo_insane"]
+        elif vibe.mode == "warm_nice":
+            preferred_names = ["frieren_pat", "nodders", "anya_waku"]
+
+        if not preferred_names or random.random() > 0.35:
+            return
+        by_name = {e.name: e for e in message.guild.emojis}
+        chosen = next((by_name[n] for n in preferred_names if n in by_name), None)
+        if chosen is not None:
+            with contextlib.suppress(discord.HTTPException):
+                await message.add_reaction(chosen)
+                self._last_ambient_react_at[message.channel.id] = now_ts
 
     async def _plan_operator_view(
         self,
@@ -325,6 +366,246 @@ class OperatorCog(commands.Cog):
             prof.sample_count = 0
         await interaction.response.send_message("Cleared learned style profile.", ephemeral=True)
 
+    @persona_group.command(name="learn", description="Teach the bot custom slang, phrases, or inside jokes to use naturally.")
+    @app_commands.describe(slang="Comma-separated slang words or short phrases (e.g. 'walai, trath, cooked bro')")
+    async def persona_learn(self, interaction: discord.Interaction, slang: str) -> None:
+        assert interaction.guild is not None
+        auth = _make_auth_ctx(interaction)
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(session, interaction.guild.id)
+            ok, reason = is_operator_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await interaction.response.send_message(reason, ephemeral=True)
+                return
+            words = [w.strip()[:32] for w in slang.split(",") if w.strip()]
+            if not words:
+                await interaction.response.send_message("Pass at least one slang word or phrase.", ephemeral=True)
+                return
+            prof = await get_or_create_style_profile(session, interaction.guild.id)
+            existing = decode_slang_list(prof.top_slang_json)
+            merged = list(dict.fromkeys([*words, *existing]))[:24]
+            prof.top_slang_json = json.dumps(merged)
+            prof.sample_count = max(prof.sample_count, len(merged))
+        await interaction.response.send_message(f"Learned server lingo: `{', '.join(words)}`", ephemeral=True)
+
+    @persona_group.command(name="reactions", description="Toggle whether the bot drops organic custom emoji reactions in live chat.")
+    async def persona_reactions(self, interaction: discord.Interaction, enabled: bool) -> None:
+        assert interaction.guild is not None
+        auth = _make_auth_ctx(interaction)
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(session, interaction.guild.id)
+            ok, reason = is_operator_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await interaction.response.send_message(reason, ephemeral=True)
+                return
+        self._reactions_enabled[interaction.guild.id] = enabled
+        await interaction.response.send_message(
+            f"Organic server emoji reactions turned **{'ON' if enabled else 'OFF'}**.", ephemeral=True
+        )
+
+    async def _run_member_banter_cmd(
+        self,
+        interaction: discord.Interaction,
+        mode: str,
+        target: discord.Member | None,
+        spice: str = "medium",
+    ) -> None:
+        assert interaction.guild is not None
+        if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+            await interaction.response.send_message("Run this in a text channel.", ephemeral=True)
+            return
+        subject = target or (interaction.user if isinstance(interaction.user, discord.Member) else None)
+        if subject is None:
+            return
+        auth = _make_auth_ctx(interaction)
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(
+                session,
+                interaction.guild.id,
+                default_persona_preset=self.bot.settings.default_persona_preset,
+                default_profanity_mode=self.bot.settings.default_profanity_mode,
+                default_ai_access_mode=self.bot.settings.ai_access_mode,
+            )
+            ok, reason = is_public_ai_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await interaction.response.send_message(reason, ephemeral=True)
+                return
+            is_priv, _ = is_operator_authorized(auth, self.bot.settings, gcfg)
+            budget = await self.bot.budget_limiter.check_and_prepare(
+                session, interaction.guild.id, interaction.user.id, is_privileged=is_priv, prompt_text=mode
+            )
+            if not budget.allowed:
+                await interaction.response.send_message(budget.reason, ephemeral=True)
+                return
+
+        await interaction.response.defer(thinking=True)
+        msgs = [
+            m.content
+            async for m in interaction.channel.history(limit=80)
+            if m.author.id == subject.id and m.content and not m.content.startswith(("/", "!"))
+        ][:10]
+        if not msgs:
+            msgs = [
+                f"{m.author.display_name}: {m.content}"
+                async for m in interaction.channel.history(limit=25)
+                if not m.author.bot and m.content
+            ][:8]
+        sample_block = "\n".join(f"- {m[:160]}" for m in msgs) or "- (silent lurker with zero recent messages)"
+        emotes = " ".join(self._pick_guild_emotes(interaction.guild, 6))
+
+        if mode == "roast":
+            direction = (
+                f"Write a hilarious, punchy 2-sentence Discord roast of {subject.display_name} ({spice} spice, server slang "
+                f"allowed; casual bad words OK if profanity mode allows, NEVER use racial slurs or mean real-life harm). "
+                "Call out something specific from their recent messages if available. Don't act like an AI."
+            )
+        else:
+            direction = (
+                f"Write a warm, hype, charismatic 2-sentence shoutout/compliment for {subject.display_name} using genuine good words, "
+                "homie respect, and casual slang. Reference what they've been talking about if available. Zero corny robot filler."
+            )
+
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(
+                session,
+                interaction.guild.id,
+                default_persona_preset=self.bot.settings.default_persona_preset,
+                default_profanity_mode=self.bot.settings.default_profanity_mode,
+                default_ai_access_mode=self.bot.settings.ai_access_mode,
+            )
+            style = await get_or_create_style_profile(session, interaction.guild.id)
+            sys_prompt = build_chat_system_prompt(
+                interaction.guild.name,
+                gcfg,
+                style,
+                is_priv,
+                live_emotes=self._pick_guild_emotes(interaction.guild, 6),
+            )
+            ai_resp = await self.bot.ai_provider.chat(
+                sys_prompt,
+                [{"role": "user", "content": f"{direction}\n\nRecent messages:\n{sample_block}\nEmotes: {emotes}"}],
+                360,
+            )
+            await self.bot.budget_limiter.record_usage(
+                session, interaction.guild.id, interaction.user.id, ai_resp.provider, ai_resp.model,
+                ai_resp.input_tokens, ai_resp.output_tokens,
+            )
+        reply = sanitize_human_reply(ai_resp.text, casing_style=style.casing_style, force_natural_case=(mode == "hype"))
+        reply = self.bot.scrubber.scrub(neutralize_mass_pings(reply, allow_role_pings=False))
+        prefix = f"{subject.mention} " if target else ""
+        await interaction.followup.send(f"{prefix}{reply}"[:1950])
+
+    @app_commands.command(name="roast", description="Drop a funny chat-aware roast on someone based on their recent messages.")
+    @app_commands.guild_only()
+    @app_commands.choices(
+        spice=[
+            app_commands.Choice(name="Playful", value="playful"),
+            app_commands.Choice(name="Spicy", value="spicy"),
+            app_commands.Choice(name="Ruthless", value="ruthless"),
+        ]
+    )
+    async def roast_cmd(
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member | None = None,
+        spice: str = "spicy",
+    ) -> None:
+        await self._run_member_banter_cmd(interaction, "roast", member, spice=spice)
+
+    @app_commands.command(name="hype", description="Give someone a warm, genuine W-homie hype boost using good vibes & slang.")
+    @app_commands.guild_only()
+    async def hype_cmd(self, interaction: discord.Interaction, member: discord.Member | None = None) -> None:
+        await self._run_member_banter_cmd(interaction, "hype", member)
+
+    @app_commands.command(name="tldr", description="Summarize the last messages in this channel in 3-5 punchy human bullets.")
+    @app_commands.guild_only()
+    async def tldr_cmd(self, interaction: discord.Interaction, messages: int = 40) -> None:
+        assert interaction.guild is not None
+        if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+            await interaction.response.send_message("Run this inside a text channel.", ephemeral=True)
+            return
+        auth = _make_auth_ctx(interaction)
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(
+                session,
+                interaction.guild.id,
+                default_persona_preset=self.bot.settings.default_persona_preset,
+                default_profanity_mode=self.bot.settings.default_profanity_mode,
+                default_ai_access_mode=self.bot.settings.ai_access_mode,
+            )
+            ok, reason = is_public_ai_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await interaction.response.send_message(reason, ephemeral=True)
+                return
+            is_priv, _ = is_operator_authorized(auth, self.bot.settings, gcfg)
+            budget = await self.bot.budget_limiter.check_and_prepare(
+                session, interaction.guild.id, interaction.user.id, is_privileged=is_priv, prompt_text="tldr"
+            )
+            if not budget.allowed:
+                await interaction.response.send_message(budget.reason, ephemeral=True)
+                return
+
+        await interaction.response.defer(thinking=True)
+        count = max(15, min(80, messages))
+        raw = [
+            f"{m.author.display_name}: {m.content[:140]}"
+            async for m in interaction.channel.history(limit=count)
+            if not m.author.bot and m.content and not m.content.startswith(("/", "!"))
+        ]
+        raw.reverse()
+        if not raw:
+            await interaction.followup.send("Dead quiet in here—nothing recent to summarize yet.", ephemeral=True)
+            return
+        transcript = "\n".join(raw[-50:])
+        async with self.bot.db.session() as session:
+            ai_resp = await self.bot.ai_provider.chat(
+                (
+                    f"Summarize this Discord channel chat from '{interaction.guild.name}' in 3 to 5 crisp human bullet points. "
+                    "Capture who was talking, any funny roast/drama, and key takeaways. Zero corporate fluff."
+                ),
+                [{"role": "user", "content": transcript[:3500]}],
+                420,
+            )
+            await self.bot.budget_limiter.record_usage(
+                session, interaction.guild.id, interaction.user.id, ai_resp.provider, ai_resp.model,
+                ai_resp.input_tokens, ai_resp.output_tokens,
+            )
+        summary = self.bot.scrubber.scrub(neutralize_mass_pings(ai_resp.text, allow_role_pings=False))
+        await interaction.followup.send(f"**TL;DR — #{interaction.channel.name}** *(last {len(raw)} msgs)*\n{summary[:1800]}")
+
+    @app_commands.command(name="vibe", description="See the live chat vibe, slang, good words, bad words, and mood read right now.")
+    @app_commands.guild_only()
+    async def vibe_cmd(self, interaction: discord.Interaction, member: discord.Member | None = None) -> None:
+        assert interaction.guild is not None
+        if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+            await interaction.response.send_message("Run this in a text channel.", ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True)
+        raw = [
+            m
+            async for m in interaction.channel.history(limit=80)
+            if not m.author.bot and m.content and not m.content.startswith(("/", "!"))
+            and (member is None or m.author.id == member.id)
+        ]
+        texts = [m.content for m in raw]
+        snap = analyze_chat_messages(texts)
+        turn = analyze_turn_vibe(texts[0] if texts else "hey", texts[1:5], texts[:6])
+        label = member.display_name if member else f"#{interaction.channel.name}"
+        embed = discord.Embed(
+            title=f"🎧 Live Vibe Read — {label}",
+            description=(
+                f"**Sampled Messages:** `{snap.sample_count}`\n"
+                f"**Room Energy:** `{snap.channel_energy}` · **Detected Tone:** `{turn.mode}`\n"
+                f"**Casing / Punctuation:** `{snap.casing_style}` / `{snap.punctuation_style}`\n\n"
+                f"**Top Slang & Lingo:** `{', '.join(snap.top_slang[:12]) or 'none yet'}`\n"
+                f"**Good / Friendly Words:** `{', '.join(snap.good_words[:8]) or 'none yet'}`\n"
+                f"**Bad / Roast Words:** `{', '.join(snap.bad_words[:8]) or 'none yet'}`\n"
+                f"**Top Emotes Seen:** {' '.join(snap.top_emotes[:6]) or '*none*'}"
+            ),
+            colour=discord.Colour.from_rgb(88, 101, 242),
+        )
+        await interaction.followup.send(embed=embed)
+
     @app_commands.command(name="ai-access", description="Control who is allowed to chat with the bot (server-wide, channel-only, or admin-only).")
     @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
@@ -390,10 +671,18 @@ class OperatorCog(commands.Cog):
             if clean_ambient and len(clean_ambient.split()) >= 2:
                 self._style_buffers[gid].append(clean_ambient[:200])
                 self._style_msg_counts[gid] += 1
-            if clean_ambient and self.bot.user not in message.mentions:
-                self._ambient_buffers[message.channel.id].append(
-                    wrap_untrusted_context(message.author.display_name, clean_ambient[:140])
-                )
+            if clean_ambient:
+                self._member_vibes[(gid, message.author.id)].append(clean_ambient[:180])
+                if self.bot.user not in message.mentions:
+                    self._ambient_buffers[message.channel.id].append(
+                        wrap_untrusted_context(message.author.display_name, clean_ambient[:140])
+                    )
+                    amb_vibe = analyze_turn_vibe(
+                        clean_ambient,
+                        list(self._member_vibes[(gid, message.author.id)]),
+                        list(self._ambient_buffers[message.channel.id]),
+                    )
+                    await self._maybe_ambient_react(message, amb_vibe)
             if self._style_msg_counts[gid] >= 15:
                 self._style_msg_counts[gid] = 0
                 snap = analyze_chat_messages(list(self._style_buffers[gid]))
@@ -403,7 +692,9 @@ class OperatorCog(commands.Cog):
                         prof.casing_style = snap.casing_style
                         prof.punctuation_style = snap.punctuation_style
                         prof.avg_words = snap.avg_words
-                        prof.top_slang_json = json.dumps(snap.top_slang)
+                        existing_learned = decode_slang_list(prof.top_slang_json)
+                        merged_slang = list(dict.fromkeys([*snap.top_slang, *existing_learned]))[:24]
+                        prof.top_slang_json = json.dumps(merged_slang)
                         prof.top_emotes_json = json.dumps(snap.top_emotes)
                         prof.sample_count = snap.sample_count
 
@@ -519,8 +810,17 @@ class OperatorCog(commands.Cog):
                 except discord.HTTPException:
                     pass
 
-            ambient_lines = list(self._ambient_buffers[message.channel.id])[-5:]
+            ambient_lines = list(self._ambient_buffers[message.channel.id])[-6:]
             ambient_context = "\n".join(ambient_lines)
+            live_snap = analyze_chat_messages(
+                [*list(self._style_buffers[message.guild.id])[-25:], *[ln.split(": ", 1)[-1] for ln in ambient_lines]]
+            )
+            turn_vibe = analyze_turn_vibe(
+                cleaned,
+                user_recent=list(self._member_vibes[(message.guild.id, message.author.id)]),
+                channel_recent=ambient_lines,
+            )
+            live_emotes = self._pick_guild_emotes(message.guild, limit=8)
 
             history = await get_recent_conversation(session, message.guild.id, message.channel.id, limit=8)
             messages_payload: list[dict[str, str]] = []
@@ -539,33 +839,45 @@ class OperatorCog(commands.Cog):
                 style,
                 is_priv,
                 ambient_context=ambient_context,
+                turn_vibe=turn_vibe,
+                live_snap=live_snap,
+                live_emotes=live_emotes,
             )
 
+            force_clean_case = turn_vibe.mode == "warm_nice"
             async with message.channel.typing():
                 ai_resp = await self.bot.ai_provider.chat(
                     sys_prompt,
                     messages_payload,
-                    max(budget.max_output_tokens, 350),
+                    max(budget.max_output_tokens, 380),
                 )
                 in_tok, out_tok = ai_resp.input_tokens, ai_resp.output_tokens
-                reply = sanitize_human_reply(ai_resp.text, casing_style=style.casing_style)
+                reply = sanitize_human_reply(
+                    ai_resp.text,
+                    casing_style=style.casing_style,
+                    force_natural_case=force_clean_case,
+                )
 
                 # Quality retry: never send a broken 1-word / 2-word fragment back to Discord
                 if is_low_effort_stub(reply, cleaned):
                     retry_sys = (
                         f"{sys_prompt}\n\n"
                         "CRITICAL FIX: Your previous draft was way too short or a broken single-word stub. "
-                        "Write a full, witty, natural 1-2 sentence reply (minimum 8 words) talking like a real person."
+                        "Write a full, witty, natural 1-2 sentence reply (minimum 8 words) matching the exact speaker vibe."
                     )
                     retry_resp = await self.bot.ai_provider.chat(
                         retry_sys,
                         messages_payload,
-                        max(budget.max_output_tokens, 400),
+                        max(budget.max_output_tokens, 420),
                     )
                     in_tok += retry_resp.input_tokens
                     out_tok += retry_resp.output_tokens
                     ai_resp = retry_resp
-                    retry_reply = sanitize_human_reply(retry_resp.text, casing_style=style.casing_style)
+                    retry_reply = sanitize_human_reply(
+                        retry_resp.text,
+                        casing_style=style.casing_style,
+                        force_natural_case=force_clean_case,
+                    )
                     if not is_low_effort_stub(retry_reply, cleaned):
                         reply = retry_reply
 
