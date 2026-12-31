@@ -43,11 +43,11 @@ BAD_WORDS: frozenset[str] = frozenset(
 
 GOOD_WORDS: frozenset[str] = frozenset(
     {
-        "please", "thanks", "thank", "appreciate", "love", "respect", "legend", "goat", "goated",
+        "please", "thanks", "thank", "appreciate", "love", "respect", "legend",
         "wholesome", "salam", "assalamu", "alaikum", "shukriya", "mashallah", "inshallah",
         "habibi", "janab", "brother", "helpful", "kind", "sweet", "nice", "awesome", "amazing",
-        "great", "good", "cool", "valid", "peak", "fire", "chill", "buddy", "homie", "friend",
-        "smart", "genius", "best", "bless", "welcome", "w",
+        "great", "good", "cool", "chill", "buddy", "homie", "friend",
+        "smart", "genius", "best", "bless", "welcome",
     }
 )
 

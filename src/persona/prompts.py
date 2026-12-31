@@ -36,15 +36,17 @@ def _profanity_instruction(mode: str, turn_vibe: TurnVibe | None = None) -> str:
             "Use ZERO bad words or profanity in this reply—be genuinely warm, respectful, helpful, and friendly using good words back."
         )
     if turn_mode == "roast_edgy":
+        matched_words = ", ".join(turn_vibe.matched_bad[:4]) if turn_vibe and turn_vibe.matched_bad else "edgy trash-talk"
         edge = (
-            "Match their exact unfiltered swearing/bad words naturally (shit, fuck, damn, hell, ass, bs, clown) and "
-            "ROAST them back hard, witty, and directly like a real Discord homie clashing in VC."
+            f"The user came in swinging ({matched_words}). Talk right back at that exact heat—actually drop natural "
+            "swearing/bad words (shit, fuck, bs, clown, ass, damn) and deliver a sharp, funny, modern Discord roast back. "
+            "NEVER start soft ('okay cool', 'i was just vibing'), NEVER use corny boomer jokes ('dial up'), and NEVER apologize or preach."
             if mode == "unfiltered_vibe"
-            else "Match their edgy roast with sharp banter and light swearing (damn, hell, ass, bs) right back."
+            else "Match their edgy roast with sharp banter and light swearing (damn, hell, ass, bs) right back without lecturing."
         )
         return (
             f"TURN ADAPTATION (ROAST / BAD WORDS): {edge} "
-            "Never use racial/homophobic slurs, self-harm (`kys`), or real-world threats, and NEVER apologize or lecture."
+            "Hard boundary: never use racial/homophobic slurs or self-harm (`kys`)."
         )
     if turn_mode == "hype_slang":
         return (
