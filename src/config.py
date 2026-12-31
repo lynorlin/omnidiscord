@@ -57,12 +57,12 @@ class Settings(BaseSettings):
     ai_access_mode: Literal["all_members", "owner_only", "trusted_roles", "channel_scoped"] = "all_members"
     ai_allowed_channel_ids: str = Field(default="")
     ai_allow_dms: bool = False
-    ai_daily_token_cap: int = Field(default=250_000, ge=0)
+    ai_daily_token_cap: int = Field(default=500_000, ge=0)
     ai_daily_budget_usd: float = Field(default=2.50, ge=0.0)
-    ai_public_rate_limit_per_min: int = Field(default=5, ge=1)
-    ai_public_daily_limit_per_user: int = Field(default=20, ge=1)
-    ai_max_public_input_chars: int = Field(default=500, ge=50, le=4000)
-    ai_max_public_output_tokens: int = Field(default=250, ge=50, le=2000)
+    ai_public_rate_limit_per_min: int = Field(default=10, ge=1)
+    ai_public_daily_limit_per_user: int = Field(default=80, ge=1)
+    ai_max_public_input_chars: int = Field(default=600, ge=50, le=4000)
+    ai_max_public_output_tokens: int = Field(default=400, ge=50, le=2000)
 
     # Persona & Speech
     default_persona_preset: Literal["natural", "chill", "mirror", "professional", "custom"] = "natural"

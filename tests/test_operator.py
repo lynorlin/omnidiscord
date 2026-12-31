@@ -114,6 +114,7 @@ def test_fuzzy_channel_and_role_resolution_and_command_detection() -> None:
     assert resolve_channel(guild, "anime") is cat
     assert looks_like_operator_command("move #rules to anime category")
     assert not looks_like_operator_command("how is the weather today")
+    assert not looks_like_operator_command("you make this server funnier bro")
 
 
 @pytest.mark.asyncio

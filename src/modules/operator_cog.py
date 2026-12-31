@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import time
 from collections import defaultdict, deque
 
 import discord
@@ -31,6 +33,7 @@ from src.persona import (
     analyze_chat_messages,
     build_chat_system_prompt,
     build_operator_system_prompt,
+    is_low_effort_stub,
     sanitize_human_reply,
 )
 from src.security import (
@@ -49,14 +52,19 @@ _ACTION_VERBS = re.compile(
 )
 _SERVER_TARGETS = re.compile(
     r"\b(?:channel|channels|category|categories|role|roles|permission|permissions|perms|overwrite|overwrites|"
-    r"slowmode|topic|thread|poll|level|levels|xp|automod|workflow|welcome|ticket|modlog|audit|server|member)\b|<#\d+>|<@&\d+>",
+    r"slowmode|topic|thread|level\s+system|level\s+roles?|leveling|xp\s+config|automod|workflow|welcome|ticket|modlog|audit)\b"
+    r"|<#\d+>|<@&\d+>",
+    re.IGNORECASE,
+)
+_MOD_VERBS_ON_USER = re.compile(
+    r"\b(?:ban|unban|kick|timeout|mute|warn|purge|clear)\b.{0,30}<@!?\d+>",
     re.IGNORECASE,
 )
 
 
 def looks_like_operator_command(text: str) -> bool:
     """Detect whether a direct message is asking the bot to execute a server admin action."""
-    return bool(_ACTION_VERBS.search(text) and _SERVER_TARGETS.search(text))
+    return bool((_ACTION_VERBS.search(text) and _SERVER_TARGETS.search(text)) or _MOD_VERBS_ON_USER.search(text))
 
 
 def _make_auth_ctx(interaction: discord.Interaction | discord.Message) -> AuthContext:
@@ -89,7 +97,9 @@ class OperatorCog(commands.Cog):
     def __init__(self, bot) -> None:
         self.bot = bot
         self._style_buffers: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=80))
+        self._ambient_buffers: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=8))
         self._style_msg_counts: dict[int, int] = defaultdict(int)
+        self._limit_notified_at: dict[tuple[int, int], float] = {}
 
     async def _plan_operator_view(
         self,
@@ -376,9 +386,15 @@ class OperatorCog(commands.Cog):
             return
         if message.guild is not None and message.content and not message.content.startswith(("/", "!")):
             gid = message.guild.id
-            self._style_buffers[gid].append(message.content[:200])
-            self._style_msg_counts[gid] += 1
-            if self._style_msg_counts[gid] >= 50:
+            clean_ambient = re.sub(r"<@!?\d+>", "", message.content).strip()
+            if clean_ambient and len(clean_ambient.split()) >= 2:
+                self._style_buffers[gid].append(clean_ambient[:200])
+                self._style_msg_counts[gid] += 1
+            if clean_ambient and self.bot.user not in message.mentions:
+                self._ambient_buffers[message.channel.id].append(
+                    wrap_untrusted_context(message.author.display_name, clean_ambient[:140])
+                )
+            if self._style_msg_counts[gid] >= 15:
                 self._style_msg_counts[gid] = 0
                 snap = analyze_chat_messages(list(self._style_buffers[gid]))
                 if snap.sample_count > 0:
@@ -409,7 +425,13 @@ class OperatorCog(commands.Cog):
         async with self.bot.db.session() as session:
             if not await is_module_enabled(session, message.guild.id, "ai_operator"):
                 return
-            gcfg = await get_or_create_guild(session, message.guild.id)
+            gcfg = await get_or_create_guild(
+                session,
+                message.guild.id,
+                default_persona_preset=self.bot.settings.default_persona_preset,
+                default_profanity_mode=self.bot.settings.default_profanity_mode,
+                default_ai_access_mode=self.bot.settings.ai_access_mode,
+            )
             ok, reason = is_public_ai_authorized(auth, self.bot.settings, gcfg)
             if not ok:
                 await message.reply(reason, mention_author=False)
@@ -457,37 +479,106 @@ class OperatorCog(commands.Cog):
                     session, message.guild.id, message.author.id, self.bot.settings.ai_provider,
                     self.bot.settings.ai_model, 0, 0, blocked_reason="rate_or_budget"
                 )
-                await message.reply(budget.reason, mention_author=False)
+                now_ts = time.monotonic()
+                warn_key = (message.guild.id, message.author.id)
+                if now_ts - self._limit_notified_at.get(warn_key, 0.0) < 90.0:
+                    with contextlib.suppress(discord.HTTPException):
+                        await message.add_reaction("⏳")
+                else:
+                    self._limit_notified_at[warn_key] = now_ts
+                    await message.reply(budget.reason, mention_author=False)
                 return
 
             style = await get_or_create_style_profile(session, message.guild.id)
-            history = await get_recent_conversation(session, message.guild.id, message.channel.id, limit=6)
-            messages_payload = [
-                {
-                    "role": h.role,
-                    "content": wrap_untrusted_context(h.author_name, h.content) if h.role == "user" else h.content,
-                }
-                for h in history
-            ]
+
+            # Cold-start auto-bootstrap: analyze recent real human chat in this channel if DB restarted empty
+            if style.sample_count == 0 or not self._ambient_buffers[message.channel.id]:
+                try:
+                    raw_hist = [
+                        m async for m in message.channel.history(limit=60)
+                        if m.id != message.id and not m.author.bot and m.content and not m.content.startswith(("/", "!"))
+                    ]
+                    if raw_hist:
+                        ambient_seed = [
+                            wrap_untrusted_context(m.author.display_name, m.content[:140])
+                            for m in reversed(raw_hist[:6])
+                            if self.bot.user not in m.mentions
+                        ]
+                        if ambient_seed and not self._ambient_buffers[message.channel.id]:
+                            self._ambient_buffers[message.channel.id].extend(ambient_seed)
+                        if style.sample_count == 0:
+                            texts = [re.sub(r"<@!?\d+>", "", m.content).strip() for m in raw_hist if m.content]
+                            snap = analyze_chat_messages([t for t in texts if len(t.split()) >= 2] or texts)
+                            if snap.sample_count > 0:
+                                style.casing_style = snap.casing_style
+                                style.punctuation_style = snap.punctuation_style
+                                style.avg_words = snap.avg_words
+                                style.top_slang_json = json.dumps(snap.top_slang)
+                                style.top_emotes_json = json.dumps(snap.top_emotes)
+                                style.sample_count = snap.sample_count
+                except discord.HTTPException:
+                    pass
+
+            ambient_lines = list(self._ambient_buffers[message.channel.id])[-5:]
+            ambient_context = "\n".join(ambient_lines)
+
+            history = await get_recent_conversation(session, message.guild.id, message.channel.id, limit=8)
+            messages_payload: list[dict[str, str]] = []
+            for h in history:
+                if h.role == "assistant" and is_low_effort_stub(h.content):
+                    continue
+                if h.role == "user":
+                    messages_payload.append({"role": "user", "content": wrap_untrusted_context(h.author_name, h.content)})
+                else:
+                    messages_payload.append({"role": "assistant", "content": h.content})
             messages_payload.append({"role": "user", "content": wrap_untrusted_context(message.author.display_name, cleaned)})
 
-            sys_prompt = build_chat_system_prompt(message.guild.name, gcfg, style, is_priv)
-            ai_resp = await self.bot.ai_provider.chat(
-                sys_prompt,
-                messages_payload,
-                budget.max_output_tokens,
+            sys_prompt = build_chat_system_prompt(
+                message.guild.name,
+                gcfg,
+                style,
+                is_priv,
+                ambient_context=ambient_context,
             )
+
+            async with message.channel.typing():
+                ai_resp = await self.bot.ai_provider.chat(
+                    sys_prompt,
+                    messages_payload,
+                    max(budget.max_output_tokens, 350),
+                )
+                in_tok, out_tok = ai_resp.input_tokens, ai_resp.output_tokens
+                reply = sanitize_human_reply(ai_resp.text, casing_style=style.casing_style)
+
+                # Quality retry: never send a broken 1-word / 2-word fragment back to Discord
+                if is_low_effort_stub(reply, cleaned):
+                    retry_sys = (
+                        f"{sys_prompt}\n\n"
+                        "CRITICAL FIX: Your previous draft was way too short or a broken single-word stub. "
+                        "Write a full, witty, natural 1-2 sentence reply (minimum 8 words) talking like a real person."
+                    )
+                    retry_resp = await self.bot.ai_provider.chat(
+                        retry_sys,
+                        messages_payload,
+                        max(budget.max_output_tokens, 400),
+                    )
+                    in_tok += retry_resp.input_tokens
+                    out_tok += retry_resp.output_tokens
+                    ai_resp = retry_resp
+                    retry_reply = sanitize_human_reply(retry_resp.text, casing_style=style.casing_style)
+                    if not is_low_effort_stub(retry_reply, cleaned):
+                        reply = retry_reply
+
             await self.bot.budget_limiter.record_usage(
                 session,
                 message.guild.id,
                 message.author.id,
                 ai_resp.provider,
                 ai_resp.model,
-                ai_resp.input_tokens,
-                ai_resp.output_tokens,
+                in_tok,
+                out_tok,
             )
 
-            reply = sanitize_human_reply(ai_resp.text, casing_style=style.casing_style)
             reply = neutralize_mass_pings(reply, allow_role_pings=False)
             reply = self.bot.scrubber.scrub(reply)
 
@@ -497,7 +588,7 @@ class OperatorCog(commands.Cog):
             )
             await append_conversation_memory(
                 session, message.guild.id, message.channel.id, self.bot.user.id,
-                "Omni", "assistant", reply
+                "koshur boi", "assistant", reply
             )
 
         await message.reply(reply[:1900], mention_author=False)

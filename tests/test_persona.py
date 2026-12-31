@@ -7,6 +7,7 @@ from src.persona import (
     analyze_chat_messages,
     build_chat_system_prompt,
     enforce_safety_floor,
+    is_low_effort_stub,
     sanitize_human_reply,
 )
 
@@ -18,6 +19,16 @@ def test_anti_slop_sanitizer_strips_robotic_filler() -> None:
     assert "as an ai" not in cleaned.lower()
     assert "let me know" not in cleaned.lower()
     assert "that level role is sitting too high" in cleaned.lower()
+    # Never turns standalone pronoun "I " into lowercase "i "
+    assert sanitize_human_reply("I work way harder than you bro.", casing_style="lowercase").startswith("I ")
+
+
+def test_stub_detector_catches_one_word_fragments() -> None:
+    assert is_low_effort_stub("i", "type a full sentence")
+    assert is_low_effort_stub("by", "how")
+    assert is_low_effort_stub("i work", "how are you working")
+    assert not is_low_effort_stub("yo what's good", "yo")
+    assert not is_low_effort_stub("bro I'm literally carrying this whole server right now", "how")
 
 
 def test_safety_floor_blocks_slurs_and_self_harm() -> None:
@@ -34,18 +45,22 @@ def test_style_profiler_learns_server_slang_and_casing() -> None:
         "bet let's run it back rn",
         "fr lowkey best server vibes",
         "bruh check vc",
+        "ok",
+        "?",
     ]
     snap = analyze_chat_messages(msgs)
     assert snap.casing_style == "lowercase"
     assert snap.punctuation_style == "minimal"
+    assert snap.avg_words >= 8.0
     assert "fr" in snap.top_slang
     assert "lowkey" in snap.top_slang
 
 
 def test_chat_prompt_respects_mirror_and_language_modes() -> None:
     cfg = GuildSettings(guild_id=1, persona_preset="mirror", profanity_mode="unfiltered_vibe")
-    style = ServerStyleProfile(guild_id=1, casing_style="lowercase", punctuation_style="minimal", avg_words=6.5, top_slang_json='["fr","ngl"]', sample_count=50)
-    prompt = build_chat_system_prompt("The Homies", cfg, style, is_privileged=False)
+    style = ServerStyleProfile(guild_id=1, casing_style="lowercase", punctuation_style="minimal", avg_words=10.5, top_slang_json='["fr","ngl"]', sample_count=50)
+    prompt = build_chat_system_prompt("The Homies", cfg, style, is_privileged=False, ambient_context="uzaif: yo where is everyone")
     assert "unfiltered_vibe" in prompt
     assert "fr, ngl" in prompt
-    assert "NEVER say" in prompt
+    assert "Recent channel chat" in prompt
+    assert "NEVER say AI phrases" in prompt

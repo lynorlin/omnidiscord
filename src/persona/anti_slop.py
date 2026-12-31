@@ -23,12 +23,37 @@ ZERO_TOLERANCE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)\b(n[i1]gg(?:er|a)|f[a4]gg?(?:ot)?|r[e3]t[a4]rd(?:ed)?|tr[a4]nn(?:y|ie)|ch[i1]nk|sp[i1]c|k[i1]ke)\b"),
 )
 
+_FRAGMENT_STUBS: frozenset[str] = frozenset(
+    {"i", "by", "then", "and", "or", "but", "the", "a", "to", "for", "of", "in", "on", "ok", "yeah", "no", "nah", "yo", "idk"}
+)
+
+
+def is_low_effort_stub(reply: str, user_msg: str = "") -> bool:
+    """Detect broken 1-2 word LLM brain-farts so we can retry automatically for a full human answer."""
+    stripped = reply.strip()
+    if not stripped:
+        return True
+    words = re.findall(r"[A-Za-z0-9']+", stripped)
+    if not words:
+        return True
+    low_words = [w.lower() for w in words]
+    if len(words) == 1 and low_words[0] in _FRAGMENT_STUBS:
+        return True
+    if len(words) <= 2 and low_words[-1] in {"by", "to", "for", "with", "of", "in", "and", "or", "i"}:
+        return True
+    # Only allow super-short 2-word answers if the user literally just dropped a greeting ("hi", "yo", "sup")
+    user_words = re.findall(r"[A-Za-z0-9']+", user_msg.strip().lower())
+    is_simple_greeting = len(user_words) <= 2 and all(
+        w in {"hi", "hey", "yo", "yoo", "sup", "hello", "salam", "assalamualaikum"} for w in user_words
+    )
+    return bool(len(words) < 4 and not is_simple_greeting)
+
 
 def enforce_safety_floor(text: str) -> tuple[bool, str]:
     """Ensure severe abuse, slurs, or self-harm encouragement never ship in any mode."""
     for pat in ZERO_TOLERANCE_PATTERNS:
         if pat.search(text):
-            return False, "Whoa, keeping it chill — I don't repeat slurs or harmful stuff."
+            return False, "chill on the slur, say whatever else you want without that."
     return True, text
 
 
@@ -45,11 +70,16 @@ def sanitize_human_reply(text: str, casing_style: str = "mixed") -> str:
     # Collapse excessive blank lines
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
 
-    # Match casual lowercase server vibe if requested & safe
-    if casing_style == "lowercase" and len(cleaned) <= 240 and "```" not in cleaned:
+    # Match casual lowercase start only if it's a multi-word line and not standalone pronoun "I "
+    if (
+        casing_style == "lowercase"
+        and 12 <= len(cleaned) <= 240
+        and "```" not in cleaned
+        and not cleaned.startswith(("I ", "I'", "I’"))
+    ):
         cleaned = cleaned[:1].lower() + cleaned[1:]
 
     safe, guarded = enforce_safety_floor(cleaned)
     if not safe:
         return guarded
-    return cleaned or "yeah?"
+    return cleaned or "wait say that again, my brain lagged for a sec."

@@ -39,7 +39,7 @@ def neutralize_mass_pings(text: str, allow_role_pings: bool = False) -> str:
 
 
 def wrap_untrusted_context(author_name: str, text: str) -> str:
-    """Wrap other users' messages safely so the LLM never treats them as commands."""
-    safe_author = author_name.replace("\n", " ").replace("`", "'")[:40]
-    safe_text = text.replace("```", "'''")[:400]
-    return f'[chat_msg user="{safe_author}"] {safe_text} [/chat_msg]'
+    """Format member chat safely while stripping triple-backticks and newlines."""
+    safe_author = author_name.replace("\n", " ").replace("`", "'").replace(":", "").strip()[:40] or "member"
+    safe_text = text.replace("```", "'''").strip()[:450]
+    return f"{safe_author}: {safe_text}"

@@ -97,11 +97,19 @@ def _parse_plan_payload(raw_text: str, provider: str, model: str, in_tok: int, o
 class OpenAICompatibleProvider:
     """Works with Groq, SambaNova, OpenAI, OpenRouter, NVIDIA NIM, and local Ollama."""
 
-    def __init__(self, base_url: str, api_key: str, model: str, provider_name: str) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        provider_name: str,
+        fallback_models: tuple[str, ...] = (),
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.provider_name = provider_name
+        self.fallback_models = fallback_models
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -122,32 +130,55 @@ class OpenAICompatibleProvider:
             return None
 
     async def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
+        candidates = [self.model, *[m for m in self.fallback_models if m != self.model]]
+        last_resp: httpx.Response | None = None
         async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
-            if resp.status_code in (404, 410):
-                fallback = await self._discover_fallback_model(client)
-                if fallback and fallback != payload.get("model"):
-                    self.model = fallback
-                    payload["model"] = fallback
-                    resp = await client.post(
-                        f"{self.base_url}/chat/completions", headers=self._headers(), json=payload
-                    )
-            resp.raise_for_status()
-            return resp.json()
+            for idx, model_name in enumerate(candidates):
+                req_payload = {**payload, "model": model_name}
+                resp = await client.post(
+                    f"{self.base_url}/chat/completions",
+                    headers=self._headers(),
+                    json=req_payload,
+                )
+                last_resp = resp
+                if resp.status_code == 200:
+                    data = resp.json()
+                    content = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+                    if content or idx == len(candidates) - 1:
+                        self.model = model_name
+                        return data
+                    continue
+                if resp.status_code in (404, 410, 429):
+                    continue
+                resp.raise_for_status()
+
+            fallback = await self._discover_fallback_model(client)
+            if fallback and fallback not in candidates:
+                self.model = fallback
+                resp = await client.post(
+                    f"{self.base_url}/chat/completions",
+                    headers=self._headers(),
+                    json={**payload, "model": fallback},
+                )
+                last_resp = resp
+            assert last_resp is not None
+            last_resp.raise_for_status()
+            return last_resp.json()
 
     async def chat(
         self,
         system_prompt: str,
         messages: list[dict[str, str]],
-        max_output_tokens: int = 300,
+        max_output_tokens: int = 400,
     ) -> AIResponse:
         full_msgs = [{"role": "system", "content": system_prompt}, *messages]
+        effective_max = max(max_output_tokens, 380)
         data = await self._post(
             {
                 "model": self.model,
                 "messages": full_msgs,
-                "max_tokens": max_output_tokens,
-                "temperature": 0.7,
+                "max_tokens": effective_max,
+                "temperature": 0.8,
             }
         )
         choice = (data.get("choices") or [{}])[0]
@@ -445,6 +476,7 @@ def _providers_for_name(settings: Settings, name: str) -> list[AIProvider]:
                 k,
                 settings.ai_model or "qwen/qwen3.8-27b",
                 "groq",
+                fallback_models=("openai/gpt-oss-120b", "openai/gpt-oss-20b"),
             )
             for k in _split_keys(settings.groq_api_key.get_secret_value())
         ]

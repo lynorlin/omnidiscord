@@ -19,12 +19,15 @@ STOPWORDS: frozenset[str] = frozenset(
 
 SLANG_HINTS: frozenset[str] = frozenset(
     {
-        "fr", "ngl", "tbh", "imo", "lowkey", "highkey", "bruh", "bro", "fam", "yo",
+        "fr", "ngl", "tbh", "imo", "lowkey", "highkey", "bruh", "bro", "fam", "yo", "yoo",
         "cooked", "valid", "real", "deadass", "rn", "af", "asf", "lmao", "lmfao", "lol",
         "omg", "wtf", "wth", "smh", "idk", "ikr", "gg", "ggs", "goat", "goated", "mid",
         "peak", "based", "cringe", "sus", "cap", "nocap", "bet", "vibe", "vibes", "damn",
-        "hell", "shit", "fuck", "fucking", "ass", "bs", "crap", "sucks", "pissed",
-        "nah", "yoo", "rip", "f", "w", "l", "broski", "homie", "mate",
+        "hell", "shit", "shi", "fuck", "fucking", "ass", "bs", "bitch", "crap", "sucks",
+        "pissed", "nah", "rip", "broski", "homie", "mate", "istg", "ong", "wym", "wbu",
+        "ragebait", "wild", "crazy", "ded", "dead", "ts", "pmo", "sybau", "aint", "yall",
+        "bhai", "yaar", "yara", "kya", "kyah", "wallah", "inshallah", "mashallah",
+        "kahwa", "chai", "noon", "wazwan", "scene", "scenes", "janab", "bhaiji",
     }
 )
 
@@ -36,7 +39,7 @@ CUSTOM_EMOTE_RE = re.compile(r"<a?:[a-zA-Z0-9_]{2,32}:\d{15,22}>")
 class StyleSnapshot:
     casing_style: str = "mixed"  # lowercase | standard | mixed
     punctuation_style: str = "light"  # minimal | light | standard
-    avg_words: float = 8.0
+    avg_words: float = 12.0
     top_slang: list[str] = field(default_factory=list)
     top_emotes: list[str] = field(default_factory=list)
     sample_count: int = 0
@@ -57,7 +60,7 @@ def analyze_chat_messages(messages: list[str]) -> StyleSnapshot:
 
     lowercase_count = 0
     no_period_count = 0
-    total_words = 0
+    multiword_totals: list[int] = []
     vocab_counter: Counter[str] = Counter()
     slang_counter: Counter[str] = Counter()
     emote_counter: Counter[str] = Counter()
@@ -73,7 +76,8 @@ def analyze_chat_messages(messages: list[str]) -> StyleSnapshot:
             emote_counter[emote] += 1
 
         words = WORD_RE.findall(msg.lower())
-        total_words += len(words)
+        if len(words) >= 2:
+            multiword_totals.append(len(words))
         for w in words:
             if w in SLANG_HINTS:
                 slang_counter[w] += 1
@@ -86,7 +90,9 @@ def analyze_chat_messages(messages: list[str]) -> StyleSnapshot:
 
     casing_style = "lowercase" if lower_ratio >= 0.65 else ("standard" if lower_ratio <= 0.2 else "mixed")
     punctuation_style = "minimal" if no_period_ratio >= 0.75 else ("light" if no_period_ratio >= 0.4 else "standard")
-    avg_words = total_words / total
+    raw_avg = (sum(multiword_totals) / len(multiword_totals)) if multiword_totals else 10.0
+    # Floor at 8.0 so brief Discord banter in history never fools the model into 1-word replies
+    avg_words = max(8.0, round(raw_avg, 1))
 
     top_slang = [w for w, _ in slang_counter.most_common(10)]
     for word, cnt in vocab_counter.most_common(12):

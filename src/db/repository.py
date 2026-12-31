@@ -111,10 +111,21 @@ FEATURE_PRESETS: dict[str, set[str]] = {
 }
 
 
-async def get_or_create_guild(session: AsyncSession, guild_id: int) -> GuildSettings:
+async def get_or_create_guild(
+    session: AsyncSession,
+    guild_id: int,
+    default_persona_preset: str = "natural",
+    default_profanity_mode: str = "clean",
+    default_ai_access_mode: str = "all_members",
+) -> GuildSettings:
     guild = await session.get(GuildSettings, guild_id)
     if guild is None:
-        guild = GuildSettings(guild_id=guild_id)
+        guild = GuildSettings(
+            guild_id=guild_id,
+            persona_preset=default_persona_preset,
+            profanity_mode=default_profanity_mode,
+            ai_access_mode=default_ai_access_mode,
+        )
         session.add(guild)
         await session.flush()
     return guild
