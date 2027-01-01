@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import re
 import shutil
 import tempfile
@@ -13,6 +14,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 import discord
+import discord.voice_client as vc_mod
 import edge_tts
 import httpx
 from discord import app_commands
@@ -56,6 +58,36 @@ VOICE_CHOICES: tuple[tuple[str, str], ...] = (
 
 _ORPHEUS_COOLDOWN_UNTIL: float = 0.0
 _VC_SPEAK_LOCKS: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+log = logging.getLogger("omnidiscord")
+
+
+def _split_speech_chunks(text: str, max_chars: int = 380) -> list[str]:
+    """Split long speech cleanly along sentence/clause boundaries so nothing gets cut off."""
+    cleaned = text.strip()
+    if len(cleaned) <= max_chars:
+        return [cleaned] if cleaned else []
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    chunks: list[str] = []
+    current = ""
+    for sent in sentences:
+        if len(sent) > max_chars:
+            for i in range(0, len(sent), max_chars):
+                part = sent[i : i + max_chars].strip()
+                if part:
+                    if current:
+                        chunks.append(current)
+                        current = ""
+                    chunks.append(part)
+            continue
+        if len(current) + len(sent) + 1 <= max_chars:
+            current = f"{current} {sent}".strip()
+        else:
+            if current:
+                chunks.append(current)
+            current = sent
+    if current:
+        chunks.append(current)
+    return chunks[:4] or [cleaned[:max_chars]]
 
 
 def _prosody_for_vibe(vibe_mode: str) -> tuple[str, str]:
@@ -121,8 +153,22 @@ async def synthesize_tts_mp3(
 
     rate, pitch = _prosody_for_vibe(vibe_mode)
     tmp = Path(tempfile.gettempdir()) / f"omni_tts_{uuid.uuid4().hex[:10]}.mp3"
-    communicate = edge_tts.Communicate(clean_text[:480], voice=edge_voice, rate=rate, pitch=pitch)
-    await communicate.save(str(tmp))
+    speakable = clean_text[:480]
+    if not any(ch.isalnum() for ch in speakable):
+        speakable = "yo what's good"
+
+    last_exc: Exception | None = None
+    for candidate_voice in (edge_voice, "en-US-AndrewMultilingualNeural"):
+        try:
+            communicate = edge_tts.Communicate(speakable, voice=candidate_voice, rate=rate, pitch=pitch)
+            await communicate.save(str(tmp))
+            if tmp.exists() and tmp.stat().st_size > 0:
+                return tmp
+        except Exception as exc:
+            last_exc = exc
+            log.warning("Edge TTS failed with voice=%s (%s); retrying fallback", candidate_voice, exc)
+    if last_exc is not None:
+        raise last_exc
     return tmp
 
 
@@ -134,7 +180,7 @@ async def speak_text_in_channel(
     settings: Settings | None = None,
     interrupt: bool = False,
 ) -> tuple[bool, str]:
-    """Synthesize clean human-sounding speech and play it sequentially inside a Discord voice channel."""
+    """Synthesize clean human-sounding speech chunks and play them completely inside a voice channel."""
     if shutil.which("ffmpeg") is None:
         return (
             False,
@@ -145,13 +191,21 @@ async def speak_text_in_channel(
     if not spoken:
         return False, "Nothing speakable in that message."
 
+    chunks = _split_speech_chunks(spoken, max_chars=380)
+    audio_paths: list[Path] = []
     lock = _VC_SPEAK_LOCKS[channel.guild.id]
-    audio_path = await synthesize_tts_mp3(spoken, voice_name, vibe_mode=vibe_mode, settings=settings)
     try:
+        for chunk in chunks:
+            audio_paths.append(await synthesize_tts_mp3(chunk, voice_name, vibe_mode=vibe_mode, settings=settings))
+
         async with lock:
             vc = channel.guild.voice_client
+            if isinstance(vc, discord.VoiceClient) and not vc.is_connected():
+                with contextlib.suppress(Exception):
+                    await vc.disconnect(force=True)
+                vc = None
             if vc is None or not isinstance(vc, discord.VoiceClient):
-                vc = await channel.connect(timeout=15.0)
+                vc = await channel.connect(timeout=20.0, reconnect=True)
             elif vc.channel != channel:
                 await vc.move_to(channel)
 
@@ -166,23 +220,36 @@ async def speak_text_in_channel(
 
             if interrupt and vc.is_playing():
                 vc.stop()
+                await asyncio.sleep(0.1)
 
             loop = asyncio.get_running_loop()
-            done_event = asyncio.Event()
+            for chunk_idx, audio_path in enumerate(audio_paths):
+                if not vc.is_connected():
+                    vc = await channel.connect(timeout=20.0, reconnect=True)
+                done_event = asyncio.Event()
+                play_errors: list[Exception] = []
 
-            def _after(_err: Exception | None) -> None:
-                loop.call_soon_threadsafe(done_event.set)
+                def _after(err: Exception | None, ev: asyncio.Event = done_event, errs: list[Exception] = play_errors) -> None:
+                    if err is not None:
+                        errs.append(err)
+                    loop.call_soon_threadsafe(ev.set)
 
-            vc.play(discord.FFmpegPCMAudio(str(audio_path)), after=_after)
-            await asyncio.wait_for(done_event.wait(), timeout=35.0)
+                chunk_len = len(chunks[chunk_idx]) if chunk_idx < len(chunks) else 200
+                timeout_sec = max(35.0, chunk_len * 0.14 + 15.0)
+                vc.play(discord.FFmpegPCMAudio(str(audio_path)), after=_after)
+                await asyncio.wait_for(done_event.wait(), timeout=timeout_sec)
+                if play_errors:
+                    raise play_errors[0]
         return True, f"Spoke aloud in <#{channel.id}>."
     except Exception as exc:
+        log.exception("Voice playback error in guild %s channel %s", channel.guild.id, channel.id)
         err_txt = str(exc)
         if "dave" in err_txt.lower():
-            return False, "Discord voice encryption (`davey`) failed — redeploying with `davey` fixes this."
+            return False, "Discord voice encryption (`davey`) failed — check `davey` install."
         return False, f"Voice playback failed: {exc}"
     finally:
-        audio_path.unlink(missing_ok=True)
+        for p in audio_paths:
+            p.unlink(missing_ok=True)
 
 
 async def transcribe_audio_attachment(attachment: discord.Attachment, settings: Settings) -> str | None:
@@ -253,17 +320,39 @@ class SpeechCog(commands.Cog):
         if not hasattr(self.bot, "_vc_handled_ids"):
             self.bot._vc_handled_ids = deque(maxlen=200)
 
+    async def cog_load(self) -> None:
+        log.info(
+            "SpeechCog ready: has_dave=%s, ffmpeg=%s, whisper_mode=%s",
+            getattr(vc_mod, "has_dave", False),
+            bool(shutil.which("ffmpeg")),
+            self.bot.settings.whisper_mode,
+        )
+
     def should_handle_vc_message(self, message: discord.Message) -> bool:
         """Tell OperatorCog when SpeechCog owns replying aloud inside active VC chat."""
-        if message.guild is None or not isinstance(message.channel, (discord.VoiceChannel, discord.StageChannel)):
+        if message.guild is None:
             return False
         vc = message.guild.voice_client
-        if not isinstance(vc, discord.VoiceClient) or not vc.is_connected() or vc.channel != message.channel:
+        if not isinstance(vc, discord.VoiceClient) or not vc.is_connected():
             return False
-        mode = self._vc_talk_mode.get(message.guild.id, "all")
-        if mode == "off":
-            return False
-        return not (mode == "mentions" and (self.bot.user is None or self.bot.user not in message.mentions))
+
+        if isinstance(message.channel, (discord.VoiceChannel, discord.StageChannel)) and vc.channel == message.channel:
+            mode = self._vc_talk_mode.get(message.guild.id, "all")
+            if mode == "off":
+                return False
+            return not (mode == "mentions" and (self.bot.user is None or self.bot.user not in message.mentions))
+
+        if (
+            self.bot.user is not None
+            and self.bot.user in message.mentions
+            and isinstance(message.author, discord.Member)
+            and message.author.voice is not None
+            and message.author.voice.channel == vc.channel
+        ):
+            low = (message.content or "").lower()
+            if re.search(r"\b(?:say|speak|talk)\s+(?:in\s+vc|out\s+loud|aloud|this)\b", low):
+                return True
+        return False
 
     async def _generate_and_speak_ai_reply(
         self,
@@ -648,15 +737,20 @@ class SpeechCog(commands.Cog):
                 session, message.guild.id, default_voice=self.bot.settings.tts_default_voice
             )
 
-            # 1. Live AI Voice Conversation inside the Voice Channel's built-in chat
+            # 1. Live AI Voice Conversation inside VC chat (or explicit speak-in-vc ping)
             if self.should_handle_vc_message(message) and message.content and not message.content.startswith(("/", "!")):
                 cleaned = re.sub(r"<@!?\d+>", "", message.content).strip()
-                if cleaned:
+                vc = message.guild.voice_client
+                target_vc = (
+                    message.channel
+                    if isinstance(message.channel, (discord.VoiceChannel, discord.StageChannel))
+                    else (vc.channel if isinstance(vc, discord.VoiceClient) and isinstance(vc.channel, (discord.VoiceChannel, discord.StageChannel)) else None)
+                )
+                if cleaned and target_vc is not None:
                     self.bot._vc_handled_ids.append(message.id)
-                    assert isinstance(message.channel, (discord.VoiceChannel, discord.StageChannel))
                     ok_speak, spoken_or_err, _ = await self._generate_and_speak_ai_reply(
                         message.guild,
-                        message.channel,
+                        target_vc,
                         message.author,
                         cleaned,
                         channel_for_memory_id=message.channel.id,

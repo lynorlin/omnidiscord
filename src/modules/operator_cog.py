@@ -940,15 +940,20 @@ class OperatorCog(commands.Cog):
             )
             live_emotes = self._pick_guild_emotes(message.guild, limit=8)
 
-            history = await get_recent_conversation(session, message.guild.id, message.channel.id, limit=8)
+            history = await get_recent_conversation(
+                session, message.guild.id, message.channel.id, limit=8, max_age_minutes=12
+            )
             messages_payload: list[dict[str, str]] = []
+            seen_assistant_lines: set[str] = set()
             for h in history:
-                if h.role == "assistant" and is_low_effort_stub(h.content):
-                    continue
-                if h.role == "user":
-                    messages_payload.append({"role": "user", "content": wrap_untrusted_context(h.author_name, h.content)})
-                else:
+                if h.role == "assistant":
+                    norm_line = h.content.strip().lower()
+                    if is_low_effort_stub(h.content) or norm_line in seen_assistant_lines:
+                        continue
+                    seen_assistant_lines.add(norm_line)
                     messages_payload.append({"role": "assistant", "content": h.content})
+                else:
+                    messages_payload.append({"role": "user", "content": wrap_untrusted_context(h.author_name, h.content)})
             messages_payload.append({"role": "user", "content": wrap_untrusted_context(message.author.display_name, cleaned)})
 
             sys_prompt = build_chat_system_prompt(
@@ -963,43 +968,52 @@ class OperatorCog(commands.Cog):
             )
 
             force_clean_case = turn_vibe.mode == "warm_nice"
-            async with message.channel.typing():
-                ai_resp = await self.bot.ai_provider.chat(
-                    sys_prompt,
-                    messages_payload,
-                    max(budget.max_output_tokens, 380),
-                )
-                in_tok, out_tok = ai_resp.input_tokens, ai_resp.output_tokens
-                reply = sanitize_human_reply(
-                    ai_resp.text,
-                    casing_style=style.casing_style,
-                    force_natural_case=force_clean_case,
-                )
-
-                # Quality retry: never send broken 1-word stubs or fake cartoon RP
-                if is_low_effort_stub(reply, cleaned_raw):
-                    retry_sys = (
-                        f"{sys_prompt}\n\n"
-                        "CRITICAL FIX: Never write a 1-word stub or fake cartoon goblin/monitor RP. "
-                        "Write 1 to 2 sharp, natural Discord sentences like a real person talking in GC."
+            try:
+                async with message.channel.typing():
+                    ai_resp = await self.bot.ai_provider.chat(
+                        sys_prompt,
+                        messages_payload,
+                        max(budget.max_output_tokens, 500),
                     )
-                    retry_resp = await self.bot.ai_provider.chat(
-                        retry_sys,
-                        [*messages_payload, {"role": "user", "content": f"Reply naturally in GC (no RP/1-word stub): {cleaned}"}],
-                        max(budget.max_output_tokens, 420),
-                    )
-                    in_tok += retry_resp.input_tokens
-                    out_tok += retry_resp.output_tokens
-                    ai_resp = retry_resp
-                    retry_reply = sanitize_human_reply(
-                        retry_resp.text,
+                    in_tok, out_tok = ai_resp.input_tokens, ai_resp.output_tokens
+                    reply = sanitize_human_reply(
+                        ai_resp.text,
                         casing_style=style.casing_style,
                         force_natural_case=force_clean_case,
                     )
-                    if not is_low_effort_stub(retry_reply, cleaned_raw) or len(retry_reply.split()) > len(reply.split()) and not is_low_effort_stub(retry_reply):
-                        reply = retry_reply
-                    if is_low_effort_stub(reply, cleaned_raw):
-                        reply = "bro typing dry static thinking anyone's gonna hype that up 😭 say something real"
+
+                    # Retry if stub, fake RP, or verbatim repeat of a recent assistant reply
+                    is_echo = reply.strip().lower() in seen_assistant_lines
+                    if is_low_effort_stub(reply, cleaned_raw) or is_echo:
+                        retry_sys = (
+                            f"{sys_prompt}\n\n"
+                            "CRITICAL FIX: Never repeat an old line, write a 1-word stub, or do fake goblin/bot RP. "
+                            "Answer what the user actually said in clean, fluent, natural English (1 to 2 punchy sentences)."
+                        )
+                        retry_resp = await self.bot.ai_provider.chat(
+                            retry_sys,
+                            [*messages_payload, {"role": "user", "content": f"Answer naturally and directly without repeating old lines: {cleaned}"}],
+                            max(budget.max_output_tokens, 520),
+                        )
+                        in_tok += retry_resp.input_tokens
+                        out_tok += retry_resp.output_tokens
+                        ai_resp = retry_resp
+                        retry_reply = sanitize_human_reply(
+                            retry_resp.text,
+                            casing_style=style.casing_style,
+                            force_natural_case=force_clean_case,
+                        )
+                        if not is_low_effort_stub(retry_reply, cleaned_raw) or (
+                            len(retry_reply.split()) > len(reply.split()) and not is_low_effort_stub(retry_reply)
+                        ):
+                            reply = retry_reply
+                        if is_low_effort_stub(reply, cleaned_raw):
+                            reply = "Give me something actual to work with here instead of dry static."
+            except Exception:
+                self.bot.log.exception("AI chat generation failed in guild %s channel %s", message.guild.id, message.channel.id)
+                if explicit_ping:
+                    await message.reply("My brain lagged for a second, say that again.", mention_author=False)
+                return
 
             await self.bot.budget_limiter.record_usage(
                 session,

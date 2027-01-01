@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import httpx
 
 from src.config import Settings
+
+log = logging.getLogger("omnidiscord")
 
 
 @dataclass(slots=True)
@@ -135,11 +139,23 @@ class OpenAICompatibleProvider:
         async with httpx.AsyncClient(timeout=45.0) as client:
             for idx, model_name in enumerate(candidates):
                 req_payload = {**payload, "model": model_name}
+                if self.provider_name == "groq" and model_name.startswith("openai/gpt-oss"):
+                    req_payload.setdefault("reasoning_effort", "low")
+                else:
+                    req_payload.pop("reasoning_effort", None)
+
                 resp = await client.post(
                     f"{self.base_url}/chat/completions",
                     headers=self._headers(),
                     json=req_payload,
                 )
+                if resp.status_code == 400 and "reasoning_effort" in req_payload:
+                    req_payload.pop("reasoning_effort", None)
+                    resp = await client.post(
+                        f"{self.base_url}/chat/completions",
+                        headers=self._headers(),
+                        json=req_payload,
+                    )
                 last_resp = resp
                 if resp.status_code == 200:
                     data = resp.json()
@@ -149,6 +165,7 @@ class OpenAICompatibleProvider:
                         return data
                     continue
                 if resp.status_code in (404, 410, 429):
+                    log.warning("AI provider %s model %s returned HTTP %s; trying fallback", self.provider_name, model_name, resp.status_code)
                     continue
                 resp.raise_for_status()
 
@@ -169,18 +186,20 @@ class OpenAICompatibleProvider:
         self,
         system_prompt: str,
         messages: list[dict[str, str]],
-        max_output_tokens: int = 400,
+        max_output_tokens: int = 450,
     ) -> AIResponse:
         full_msgs = [{"role": "system", "content": system_prompt}, *messages]
-        effective_max = max(max_output_tokens, 380)
-        data = await self._post(
-            {
-                "model": self.model,
-                "messages": full_msgs,
-                "max_tokens": effective_max,
-                "temperature": 0.9,
-            }
-        )
+        effective_max = max(max_output_tokens, 550)
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": full_msgs,
+            "max_tokens": effective_max,
+            "temperature": 0.76,
+        }
+        if self.provider_name in {"groq", "openai"}:
+            payload["frequency_penalty"] = 0.45
+            payload["presence_penalty"] = 0.35
+        data = await self._post(payload)
         choice = (data.get("choices") or [{}])[0]
         content = str((choice.get("message") or {}).get("content") or "").strip()
         usage = data.get("usage") or {}
@@ -415,6 +434,7 @@ class FreeFailoverAIProvider:
 
     def __init__(self, providers: list[AIProvider]) -> None:
         self.providers = providers
+        self._cooldown_until: dict[int, float] = {}
 
     async def chat(
         self,
@@ -423,13 +443,23 @@ class FreeFailoverAIProvider:
         max_output_tokens: int = 300,
     ) -> AIResponse:
         last_err: Exception | None = None
-        for prov in self.providers:
+        now = time.monotonic()
+        for idx, prov in enumerate(self.providers):
+            if now < self._cooldown_until.get(idx, 0.0):
+                continue
             try:
                 resp = await prov.chat(system_prompt, messages, max_output_tokens)
                 if resp.text:
                     return resp
+            except httpx.HTTPStatusError as exc:
+                last_err = exc
+                if exc.response.status_code in (401, 402, 403):
+                    self._cooldown_until[idx] = now + 600.0
+                log.warning("AI chat provider #%d failed (%s); failing over", idx, exc.response.status_code)
+                continue
             except Exception as exc:
                 last_err = exc
+                log.warning("AI chat provider #%d error (%s); failing over", idx, type(exc).__name__)
                 continue
         if last_err is not None:
             return AIResponse(
@@ -446,13 +476,23 @@ class FreeFailoverAIProvider:
         tool_schemas: list[dict[str, Any]],
     ) -> AIResponse:
         last_err: Exception | None = None
-        for prov in self.providers:
+        now = time.monotonic()
+        for idx, prov in enumerate(self.providers):
+            if now < self._cooldown_until.get(idx, 0.0):
+                continue
             try:
                 resp = await prov.plan_tools(system_prompt, user_prompt, tool_schemas)
                 if resp.tool_calls or resp.text:
                     return resp
+            except httpx.HTTPStatusError as exc:
+                last_err = exc
+                if exc.response.status_code in (401, 402, 403):
+                    self._cooldown_until[idx] = now + 600.0
+                log.warning("AI planner provider #%d failed (%s); failing over", idx, exc.response.status_code)
+                continue
             except Exception as exc:
                 last_err = exc
+                log.warning("AI planner provider #%d error (%s); failing over", idx, type(exc).__name__)
                 continue
         if last_err is not None:
             return AIResponse(
@@ -474,9 +514,9 @@ def _providers_for_name(settings: Settings, name: str) -> list[AIProvider]:
             OpenAICompatibleProvider(
                 "https://api.groq.com/openai/v1",
                 k,
-                settings.ai_model or "qwen/qwen3.8-27b",
+                settings.ai_model or "openai/gpt-oss-120b",
                 "groq",
-                fallback_models=("openai/gpt-oss-120b", "openai/gpt-oss-20b"),
+                fallback_models=("qwen/qwen3.8-27b", "openai/gpt-oss-20b"),
             )
             for k in _split_keys(settings.groq_api_key.get_secret_value())
         ]

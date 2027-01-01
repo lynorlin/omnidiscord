@@ -268,16 +268,16 @@ async def get_recent_conversation(
     guild_id: int,
     channel_id: int,
     limit: int = 12,
+    max_age_minutes: int | None = 15,
 ) -> list[ConversationMessage]:
-    stmt = (
-        select(ConversationMessage)
-        .where(
-            ConversationMessage.guild_id == guild_id,
-            ConversationMessage.channel_id == channel_id,
-        )
-        .order_by(ConversationMessage.id.desc())
-        .limit(limit)
+    stmt = select(ConversationMessage).where(
+        ConversationMessage.guild_id == guild_id,
+        ConversationMessage.channel_id == channel_id,
     )
+    if max_age_minutes is not None and max_age_minutes > 0:
+        cutoff = datetime.now(UTC) - timedelta(minutes=max_age_minutes)
+        stmt = stmt.where(ConversationMessage.created_at >= cutoff)
+    stmt = stmt.order_by(ConversationMessage.id.desc()).limit(limit)
     rows = list((await session.execute(stmt)).scalars().all())
     rows.reverse()
     return rows

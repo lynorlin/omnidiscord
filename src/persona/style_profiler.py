@@ -29,8 +29,7 @@ SLANG_HINTS: frozenset[str] = frozenset(
         "bhai", "yaar", "yara", "kya", "kyah", "wallah", "walai", "inshallah", "mashallah",
         "kahwa", "chai", "noon", "wazwan", "scene", "scenes", "janab", "bhaiji", "koshur",
         "trath", "chup", "shukriya", "habibi", "salam", "alaikum", "xd", "frfr",
-        "lwk", "icl", "gng", "fytb", "wdym", "npc", "chopped", "clapped", "delulu",
-        "trippin", "tweaking", "unemployed", "shitpost", "boredd", "bored",
+        "lwk", "icl", "wdym", "npc", "delulu", "trippin", "tweaking",
     }
 )
 
@@ -38,11 +37,11 @@ BAD_WORDS: frozenset[str] = frozenset(
     {
         "fuck", "fucking", "fucked", "fuxk", "fuxkjng", "shit", "shi", "bullshit", "bs",
         "bitch", "b1tch", "bitches", "ass", "asshole", "damn", "hell", "crap", "pissed",
-        "dick", "bastard", "mf", "motherfucker", "stfu", "sybau", "ts", "pmo",
+        "dick", "bastard", "mf", "motherfucker", "stfu", "sybau",
         "idiot", "stupid", "dumb", "dumbass", "clown", "trash", "loser", "braindead",
-        "brokey", "wtf", "tf", "sucks", "shitlopp", "cringe", "ew",
+        "brokey", "wtf", "tf", "sucks", "cringe",
         "blyat", "cyka", "suka", "kurwa", "harami", "kutta", "chutiya", "gandu", "lodu",
-        "mc", "bc", "bozo", "mid", "bikini",
+        "mc", "bc", "bozo",
     }
 )
 
@@ -91,21 +90,21 @@ def analyze_turn_vibe(
 
     bad_hist = [w for w in hist_words if w in BAD_WORDS]
     good_hist = [w for w in hist_words if w in GOOD_WORDS]
-    bad_score = len(bad_now) * 3 + len(bad_hist)
+    # Weight the current message strongly; never let old curses hijack an innocent greeting or question
+    bad_score = len(bad_now) * 3 + (1 if len(bad_hist) >= 2 and len(words_now) <= 3 and "?" not in user_text else 0)
     good_score = len(good_now) * 3 + len(good_hist)
     slang_score = len(slang_now) * 2 + sum(1 for w in chan_words if w in SLANG_HINTS)
 
     low_msg = user_text.lower()
     if any(
         cue in low_msg
-        for cue in ("bend over", "rage bait", "ragebait", "shut up", "trash", "your code", "nig**", "b1tch", "bikini")
+        for cue in ("bend over", "rage bait", "ragebait", "shut up", "trash", "your code", "nig**", "b1tch")
     ):
         bad_score += 3
 
-    # Don't flip into warm_nice just because someone sarcastically says "good" right after roasting/baiting
-    if bad_score >= 3 or (len(bad_hist) >= 2 and not any(w in words_now for w in ("thanks", "thank", "please", "salam", "sorry"))):
+    if bad_score >= 3:
         mode = "roast_edgy"
-    elif good_score >= 3 and not bad_now and not bad_hist:
+    elif good_score >= 3 and not bad_now:
         mode = "warm_nice"
     elif slang_score >= 3 or "!" in user_text or CUSTOM_EMOTE_RE.search(user_text):
         mode = "hype_slang"

@@ -99,6 +99,7 @@ def test_human_gc_bubbles_and_rp_guard() -> None:
 
 
 def test_human_speech_formatter_and_voice_prompt() -> None:
+    from src.modules.speech import _split_speech_chunks
     from src.persona import build_voice_chat_system_prompt, format_for_human_speech
 
     cleaned = format_for_human_speech("yo **what** <@123456789012345678> <a:cat_rage:1587460996203810947> https://example.com")
@@ -106,6 +107,12 @@ def test_human_speech_formatter_and_voice_prompt() -> None:
     assert "https://" not in cleaned
     assert "**" not in cleaned
     assert "yo what bro" in cleaned
+
+    long_speech = " ".join(f"Sentence number {i} is spoken cleanly." for i in range(1, 22))
+    assert len(format_for_human_speech(long_speech)) > 550
+    chunks = _split_speech_chunks(format_for_human_speech(long_speech), max_chars=250)
+    assert len(chunks) >= 2
+    assert all(len(c) <= 250 for c in chunks)
 
     v_prompt = build_voice_chat_system_prompt("Koshor", None, None, vc_name="Chai VC")
     assert "OUT LOUD on a Discord microphone" in v_prompt

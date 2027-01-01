@@ -137,7 +137,9 @@ def format_for_human_speech(text: str, guild: object | None = None) -> str:
     cleaned = _SPOKEN_URL_RE.sub("", cleaned)
     cleaned = re.sub(r"[*_~`|>#]+", " ", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
-    return cleaned[:480] or "yo what's good"
+    if not cleaned or not any(ch.isalnum() for ch in cleaned):
+        return "yo what's good"
+    return cleaned[:1500]
 
 
 def sanitize_human_reply(
@@ -162,11 +164,10 @@ def sanitize_human_reply(
         cleaned = re.sub(r"(^|[\s(])i(?=['’]|\b)", r"\1I", cleaned)
         if cleaned and cleaned[0].islower():
             cleaned = cleaned[0].upper() + cleaned[1:]
-    # Match casual lowercase group-chat typing naturally
-    elif casing_style in {"lowercase", "mixed"} and len(cleaned) <= 220 and "```" not in cleaned:
+    # Match casual lowercase start only if explicitly lowercase-styled without turning English into gibberish
+    elif casing_style == "lowercase" and 12 <= len(cleaned) <= 220 and "```" not in cleaned:
         if not cleaned.startswith(("I ", "I'", "I’")):
             cleaned = cleaned[:1].lower() + cleaned[1:]
-        # Drop stiff single trailing period at end of casual single-line chat
         if cleaned.endswith(".") and not cleaned.endswith("...") and cleaned.count(".") == 1:
             cleaned = cleaned[:-1]
 
