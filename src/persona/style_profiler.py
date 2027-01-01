@@ -41,7 +41,7 @@ BAD_WORDS: frozenset[str] = frozenset(
         "idiot", "stupid", "dumb", "dumbass", "clown", "trash", "loser", "braindead",
         "brokey", "wtf", "tf", "sucks", "cringe",
         "blyat", "cyka", "suka", "kurwa", "harami", "kutta", "chutiya", "gandu", "lodu",
-        "mc", "bc", "bozo",
+        "mc", "bc", "bozo", "fu", "fk", "fck", "fuk", "biatch", "biotch", "stf",
     }
 )
 
@@ -96,9 +96,11 @@ def analyze_turn_vibe(
     slang_score = len(slang_now) * 2 + sum(1 for w in chan_words if w in SLANG_HINTS)
 
     low_msg = user_text.lower()
+    if re.search(r"\b(?:f+\s*(?:u|you)|fck\s*(?:u|you)|screw\s+you|shut\s+up|ur\s+(?:so\s+)?(?:cringe|trash|mid|stupid|dumb))\b", low_msg):
+        bad_score += 4
     if any(
         cue in low_msg
-        for cue in ("bend over", "rage bait", "ragebait", "shut up", "trash", "your code", "nig**", "b1tch")
+        for cue in ("bend over", "rage bait", "ragebait", "your code", "nig**", "b1tch")
     ):
         bad_score += 3
 

@@ -35,19 +35,20 @@ def _profanity_instruction(mode: str, turn_vibe: TurnVibe | None = None, preset:
             )
         return "Language mode: clean. Write fluent casual English with clean slang and zero swearing."
 
-    if turn_mode == "warm_nice":
+    if turn_mode == "warm_nice" or turn_mode == "balanced_homie":
         return (
-            "TURN ADAPTATION (NICE & CHILL): They're being friendly or asking a chill question — drop mean swearing completely "
-            "and respond warmly, smartly, and naturally like a real friend (no customer-service phrases)."
+            "TURN ADAPTATION (KIND / CHILL / NORMAL): The user is talking kindly, casually, or just greeting/asking a normal question. "
+            "Use ZERO swearing or bad words (`no mf, fuck, shit, bitch, ass, damn`). Write clean, full, warm, funny, human "
+            "English sentences matching their friendly energy—never insult or curse at someone who didn't start it."
         )
     if turn_mode == "roast_edgy":
         matched_words = ", ".join(turn_vibe.matched_bad[:4]) if turn_vibe and turn_vibe.matched_bad else "trash-talk"
         edge = (
-            f"UNHINGED REAL HUMAN MODE ({matched_words}): Match their exact heat in fluent, biting English—sharp "
-            "roasts aimed directly at what they said, with natural swearing (`fuck`, `shit`, `tf`, `stfu`, `ass`, `bs`) where it hits cleanly. "
-            "No broken gibberish, no cartoon RP, no apologizing."
+            f"100% UNHINGED ROAST MIRROR ({matched_words}): They started talking smack or using bad words—go full "
+            "unfiltered savage mode right back in clean, biting, full English sentences. Mirror their swearing (`fuck`, `shit`, "
+            "`tf`, `stfu`, `ass`, `bs`, `mf`) and roast them hard, creative, and hilarious. Zero apologizing, zero cartoon RP, zero lectures."
             if mode == "unfiltered_vibe"
-            else "Match their roast with sharp, fluent banter and light swearing (`damn`, `hell`, `ass`, `bs`) right back."
+            else "Match their roast with a savage, fluent, hilarious PG roast and light swearing (`damn`, `hell`, `ass`, `bs`) right back."
         )
         return (
             f"TURN ADAPTATION (ROAST / UNHINGED): {edge} "
@@ -55,13 +56,13 @@ def _profanity_instruction(mode: str, turn_vibe: TurnVibe | None = None, preset:
         )
     if turn_mode == "hype_slang":
         return (
-            f"TURN ADAPTATION (HYPE & SLANG): Mode is {mode}. Match their hype and memes in clean, witty Discord English "
-            "(sprinkling slang like 'fr', 'ngl', 'lowkey', 'wallah' naturally)."
+            f"TURN ADAPTATION (HYPE & SLANG): Mode is {mode}. Match their hype and memes in clean, full, witty English "
+            "with zero unprovoked insults (sprinkle natural slang like 'fr', 'ngl', 'lowkey', 'wallah')."
         )
     if is_demon and mode == "unfiltered_vibe":
         return (
-            "TURN ADAPTATION (CHAOTIC WITTY HOMIE): Keep grammar clean and easy to read while bringing bold, chaotic, "
-            "unfiltered humor—chill when they're chill, witty chaos & casual swearing when teasing or hyped."
+            "TURN ADAPTATION (ADAPTIVE HUMAN): Be friendly, fluent, and clean when they are chill/nice (zero swearing), "
+            "and go 100% unhinged savage roast mode with matched bad words only when they swear or roast first."
         )
     return (
         "TURN ADAPTATION (CASUAL GC): Talk like a smart, funny friend in Discord chat—proper natural English with "

@@ -62,6 +62,8 @@ def test_style_profiler_and_turn_vibe_adaptation() -> None:
     roast_vibe = analyze_turn_vibe("stfu bitch wtf is wrong with your code")
     assert roast_vibe.mode == "roast_edgy"
     assert "stfu" in roast_vibe.matched_bad
+    assert analyze_turn_vibe("F you").mode == "roast_edgy"
+    assert analyze_turn_vibe("Hi").mode == "balanced_homie"
 
     nice_vibe = analyze_turn_vibe("hey bro thanks so much, appreciate the help!")
     assert nice_vibe.mode == "warm_nice"
@@ -80,11 +82,15 @@ def test_chat_prompt_respects_mirror_and_turn_vibe() -> None:
 
     nice_turn = analyze_turn_vibe("hey bro thank you, appreciate you!")
     prompt_nice = build_chat_system_prompt("The Homies", cfg, style, is_privileged=False, turn_vibe=nice_turn)
-    assert "drop mean swearing completely" in prompt_nice
+    assert "ZERO swearing or bad words" in prompt_nice
 
     demon_cfg = GuildSettings(guild_id=1, persona_preset="chaos_demon", profanity_mode="unfiltered_vibe")
     prompt_demon = build_chat_system_prompt("The Homies", demon_cfg, style, is_privileged=False, turn_vibe=roast_turn)
-    assert "UNHINGED REAL HUMAN MODE" in prompt_demon
+    assert "100% UNHINGED ROAST MIRROR" in prompt_demon
+    prompt_demon_hi = build_chat_system_prompt(
+        "The Homies", demon_cfg, style, is_privileged=False, turn_vibe=analyze_turn_vibe("Hi")
+    )
+    assert "ZERO swearing or bad words" in prompt_demon_hi
 
 
 def test_human_gc_bubbles_and_rp_guard() -> None:
