@@ -514,10 +514,10 @@ class SpeechConfig(Base):
     __tablename__ = "speech_configs"
 
     guild_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    tts_voice: Mapped[str] = mapped_column(String(64), default="en-US-AndrewNeural")
+    tts_voice: Mapped[str] = mapped_column(String(64), default="en-US-BrianMultilingualNeural")
     bridge_text_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     auto_transcribe_voice_notes: Mapped[bool] = mapped_column(Boolean, default=True)
-    vc_voice_commands_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    vc_voice_commands_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     pomodoro_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 

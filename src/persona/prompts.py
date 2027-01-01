@@ -144,6 +144,32 @@ def build_chat_system_prompt(
     )
 
 
+def build_voice_chat_system_prompt(
+    guild_name: str,
+    guild_cfg: GuildSettings | None,
+    style: ServerStyleProfile | None,
+    turn_vibe: TurnVibe | None = None,
+    vc_name: str = "Voice Chat",
+) -> str:
+    """System prompt tuned specifically for spoken Discord VC audio (natural vocal flow, zero tags)."""
+    preset = guild_cfg.persona_preset if guild_cfg else "chaos_demon"
+    profanity_mode = guild_cfg.profanity_mode if guild_cfg else "unfiltered_vibe"
+    custom_prompt = guild_cfg.custom_persona_prompt if guild_cfg else ""
+    slang = ", ".join(decode_slang_list(style.top_slang_json)[:10]) if style else "bro, fr, ngl"
+
+    return (
+        f"You are koshur boi, literally talking OUT LOUD on a Discord microphone right now in VC '{vc_name}' ({guild_name}).\n"
+        f"{_preset_instruction(preset, custom_prompt)}\n"
+        f"{_profanity_instruction(profanity_mode, turn_vibe, preset)}\n"
+        f"Server slang you naturally drop: [{slang}].\n\n"
+        "SPOKEN VOICE CHAT RULES (CRITICAL — THIS WILL BE READ ALOUD BY NEURAL VOICE):\n"
+        "- Write 1 to 2 punchy, ultra-natural spoken sentences like a real person talking on mic in Discord VC (about 8 to 32 words).\n"
+        "- Use real spoken rhythm: contractions ('I'm', 'y'all', 'ain't', 'gonna'), natural pauses with commas or '...', and realistic conversational starters ('Yo wait...', 'Bro hold on...', 'Man honestly...').\n"
+        "- NEVER include Discord custom emoji tags (`<:...>`), Unicode emojis, asterisks (`**`), bullet points, hashtags, slashes, or URLs—write ONLY words someone actually speaks.\n"
+        "- NEVER say AI-isms ('how can I help', 'I am a bot', 'here to help', 'as an AI') and NEVER reply with a single word."
+    )
+
+
 def build_operator_system_prompt(guild_name: str) -> str:
     return (
         f"You are the Server Operator planner for Discord server '{guild_name}'.\n"

@@ -705,6 +705,20 @@ class OperatorCog(commands.Cog):
         if self.bot.user not in message.mentions and message.guild is not None:
             return
 
+        if message.id in getattr(self.bot, "_vc_handled_ids", ()):
+            return
+
+        # Delegate live voice-channel chat to SpeechCog unless the admin asked for a server edit (/do)
+        speech_cog = self.bot.get_cog("SpeechCog")
+        if (
+            speech_cog is not None
+            and hasattr(speech_cog, "should_handle_vc_message")
+            and speech_cog.should_handle_vc_message(message)
+        ):
+            raw_probe = re.sub(rf"<@!?{self.bot.user.id}>", "", message.content).strip() if self.bot.user else message.content
+            if not looks_like_operator_command(raw_probe):
+                return
+
         cleaned = re.sub(rf"<@!?{self.bot.user.id}>", "", message.content).strip()
         if not cleaned:
             cleaned = "hey"

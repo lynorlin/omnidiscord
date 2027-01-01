@@ -140,10 +140,14 @@ async def get_or_create_level_config(session: AsyncSession, guild_id: int) -> Le
     return cfg
 
 
-async def get_or_create_speech_config(session: AsyncSession, guild_id: int) -> SpeechConfig:
+async def get_or_create_speech_config(
+    session: AsyncSession,
+    guild_id: int,
+    default_voice: str = "en-US-BrianMultilingualNeural",
+) -> SpeechConfig:
     cfg = await session.get(SpeechConfig, guild_id)
     if cfg is None:
-        cfg = SpeechConfig(guild_id=guild_id)
+        cfg = SpeechConfig(guild_id=guild_id, tts_voice=default_voice)
         session.add(cfg)
         await session.flush()
     return cfg

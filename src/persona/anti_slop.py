@@ -67,6 +67,53 @@ def enforce_safety_floor(text: str) -> tuple[bool, str]:
     return True, text
 
 
+_SPOKEN_CUSTOM_EMOJI_RE = re.compile(r"<a?:[a-zA-Z0-9_]{1,32}:\d{15,22}>")
+_SPOKEN_URL_RE = re.compile(r"https?://\S+")
+
+
+def format_for_human_speech(text: str, guild: object | None = None) -> str:
+    """Clean Discord syntax (custom emojis, IDs, markdown, URLs) so TTS speaks like a human."""
+    if not text:
+        return ""
+    cleaned = text.strip()
+
+    # Resolve user/channel/role mentions to readable names when guild object is available
+    if guild is not None:
+        def _repl_user(m: re.Match[str]) -> str:
+            uid = int(m.group(1))
+            get_m = getattr(guild, "get_member", None)
+            member = get_m(uid) if callable(get_m) else None
+            return str(getattr(member, "display_name", "bro"))
+
+        def _repl_channel(m: re.Match[str]) -> str:
+            cid = int(m.group(1))
+            get_c = getattr(guild, "get_channel", None)
+            ch = get_c(cid) if callable(get_c) else None
+            name = str(getattr(ch, "name", "chat"))
+            return re.sub(r"[^\w\s-]", "", name).strip() or "chat"
+
+        def _repl_role(m: re.Match[str]) -> str:
+            rid = int(m.group(1))
+            get_r = getattr(guild, "get_role", None)
+            role = get_r(rid) if callable(get_r) else None
+            return str(getattr(role, "name", "everyone"))
+
+        cleaned = re.sub(r"<@!?(\d{15,22})>", _repl_user, cleaned)
+        cleaned = re.sub(r"<#(\d{15,22})>", _repl_channel, cleaned)
+        cleaned = re.sub(r"<@&(\d{15,22})>", _repl_role, cleaned)
+    else:
+        cleaned = re.sub(r"<@!?\d{15,22}>", "bro", cleaned)
+        cleaned = re.sub(r"<#\d{15,22}>", "chat", cleaned)
+        cleaned = re.sub(r"<@&\d{15,22}>", "everyone", cleaned)
+
+    # Strip custom emoji tags & URLs & markdown noise that bots sound ridiculous reading aloud
+    cleaned = _SPOKEN_CUSTOM_EMOJI_RE.sub("", cleaned)
+    cleaned = _SPOKEN_URL_RE.sub("", cleaned)
+    cleaned = re.sub(r"[*_~`|>#]+", " ", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned[:480] or "yo what's good"
+
+
 def sanitize_human_reply(
     text: str,
     casing_style: str = "mixed",

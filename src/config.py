@@ -69,8 +69,8 @@ class Settings(BaseSettings):
         "chaos_demon", "natural", "chill", "mirror", "professional", "custom"
     ] = "chaos_demon"
     default_profanity_mode: Literal["clean", "casual_slang", "unfiltered_vibe"] = "clean"
-    tts_default_voice: str = Field(default="en-US-AndrewNeural")
-    whisper_mode: Literal["off", "local", "openai"] = "off"
+    tts_default_voice: str = Field(default="en-US-BrianMultilingualNeural")
+    whisper_mode: Literal["off", "auto", "groq", "local", "openai"] = "auto"
 
     # Local Dashboard
     dashboard_enabled: bool = False

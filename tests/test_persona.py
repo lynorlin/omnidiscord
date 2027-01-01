@@ -85,3 +85,17 @@ def test_chat_prompt_respects_mirror_and_turn_vibe() -> None:
     demon_cfg = GuildSettings(guild_id=1, persona_preset="chaos_demon", profanity_mode="unfiltered_vibe")
     prompt_demon = build_chat_system_prompt("The Homies", demon_cfg, style, is_privileged=False, turn_vibe=roast_turn)
     assert "UNHINGED CHAOTIC DEMON MODE" in prompt_demon
+
+
+def test_human_speech_formatter_and_voice_prompt() -> None:
+    from src.persona import build_voice_chat_system_prompt, format_for_human_speech
+
+    cleaned = format_for_human_speech("yo **what** <@123456789012345678> <a:cat_rage:1587460996203810947> https://example.com")
+    assert "<a:" not in cleaned
+    assert "https://" not in cleaned
+    assert "**" not in cleaned
+    assert "yo what bro" in cleaned
+
+    v_prompt = build_voice_chat_system_prompt("Koshor", None, None, vc_name="Chai VC")
+    assert "OUT LOUD on a Discord microphone" in v_prompt
+    assert "Chai VC" in v_prompt
