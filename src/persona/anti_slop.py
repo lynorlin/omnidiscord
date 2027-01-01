@@ -9,6 +9,7 @@ AI_SLOP_PREFIXES: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)^\s*(certainly|absolutely|of course|sure thing|great question|i'd be happy to|i would be delighted to)[!,.\s—-]*"),
     re.compile(r"(?i)^\s*as an ai(?:\s+(?:language\s+)?model|assistant)?[,\s]+(?:i\s+)?"),
     re.compile(r"(?i)^\s*here(?:'s| is)\s+(?:a\s+)?(?:comprehensive|detailed|quick)\s+(?:breakdown|overview|summary|list)\s*[:\-]\s*"),
+    re.compile(r"(?i)^\s*(?:koshur\s*boi|omni)\s*:\s*"),
 )
 
 AI_SLOP_SUFFIXES: tuple[re.Pattern[str], ...] = (
