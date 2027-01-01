@@ -109,9 +109,12 @@ class OperatorCog(commands.Cog):
         self._reactions_enabled: dict[int, bool] = {}
 
     def _pick_guild_emotes(self, guild: discord.Guild, limit: int = 8) -> list[str]:
-        """Return up to `limit` live custom server emojis (prioritizing animated meme/reaction ones)."""
-        emojis = sorted(guild.emojis, key=lambda e: (not e.animated, e.name.lower()))
-        return [str(e) for e in emojis[:limit]]
+        """Return a varied sample of live custom server emojis so the bot doesn't spam one emote."""
+        anim = [str(e) for e in guild.emojis if e.animated]
+        static = [str(e) for e in guild.emojis if not e.animated]
+        random.shuffle(anim)
+        random.shuffle(static)
+        return (anim + static)[:limit]
 
     async def _maybe_ambient_react(self, message: discord.Message, vibe: TurnVibe) -> None:
         """Occasionally drop a fitting custom server reaction emoji on lively chat messages."""
@@ -270,7 +273,8 @@ class OperatorCog(commands.Cog):
     @persona_group.command(name="tone", description="Set the bot's conversational personality preset.")
     @app_commands.choices(
         preset=[
-            app_commands.Choice(name="Natural Co-Admin (Default)", value="natural"),
+            app_commands.Choice(name="Chaotic Demon (Unhinged & Savage)", value="chaos_demon"),
+            app_commands.Choice(name="Natural Co-Admin", value="natural"),
             app_commands.Choice(name="Chill Community Regular", value="chill"),
             app_commands.Choice(name="Mirror Server Chat Style", value="mirror"),
             app_commands.Choice(name="Professional & Direct", value="professional"),
@@ -862,12 +866,12 @@ class OperatorCog(commands.Cog):
                 if is_low_effort_stub(reply, cleaned):
                     retry_sys = (
                         f"{sys_prompt}\n\n"
-                        "CRITICAL FIX: Your previous draft was way too short or a broken single-word stub. "
-                        "Write a full, witty, natural 1-2 sentence reply (minimum 8 words) matching the exact speaker vibe."
+                        "CRITICAL FIX: Your previous draft was way too short or a broken stub. "
+                        "Write 1 to 2 unhinged, full sentences (minimum 10 words) tearing into them or riffing off chat—never reply with one word."
                     )
                     retry_resp = await self.bot.ai_provider.chat(
                         retry_sys,
-                        messages_payload,
+                        [*messages_payload, {"role": "user", "content": f"Answer properly in full unhinged sentences, not 1 word: {cleaned}"}],
                         max(budget.max_output_tokens, 420),
                     )
                     in_tok += retry_resp.input_tokens
@@ -878,8 +882,10 @@ class OperatorCog(commands.Cog):
                         casing_style=style.casing_style,
                         force_natural_case=force_clean_case,
                     )
-                    if not is_low_effort_stub(retry_reply, cleaned):
+                    if not is_low_effort_stub(retry_reply, cleaned) or len(retry_reply.split()) > len(reply.split()):
                         reply = retry_reply
+                    if is_low_effort_stub(reply, cleaned):
+                        reply = "bro really dropped dry 2-word static thinking i was gonna take that seriously—type an actual thought before pinging me."
 
             await self.bot.budget_limiter.record_usage(
                 session,

@@ -65,7 +65,9 @@ class Settings(BaseSettings):
     ai_max_public_output_tokens: int = Field(default=400, ge=50, le=2000)
 
     # Persona & Speech
-    default_persona_preset: Literal["natural", "chill", "mirror", "professional", "custom"] = "natural"
+    default_persona_preset: Literal[
+        "chaos_demon", "natural", "chill", "mirror", "professional", "custom"
+    ] = "chaos_demon"
     default_profanity_mode: Literal["clean", "casual_slang", "unfiltered_vibe"] = "clean"
     tts_default_voice: str = Field(default="en-US-AndrewNeural")
     whisper_mode: Literal["off", "local", "openai"] = "off"

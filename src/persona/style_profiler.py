@@ -38,6 +38,8 @@ BAD_WORDS: frozenset[str] = frozenset(
         "bitch", "b1tch", "bitches", "ass", "asshole", "damn", "hell", "crap", "pissed",
         "dick", "bastard", "mf", "motherfucker", "stfu", "sybau", "idiot", "stupid", "dumb",
         "dumbass", "clown", "trash", "loser", "braindead", "brokey", "wtf", "tf", "sucks",
+        "blyat", "cyka", "suka", "kurwa", "harami", "kutta", "chutiya", "gandu", "lodu",
+        "mc", "bc", "bozo", "mid", "bikini",
     }
 )
 
@@ -93,13 +95,14 @@ def analyze_turn_vibe(
     low_msg = user_text.lower()
     if any(
         cue in low_msg
-        for cue in ("bend over", "rage bait", "ragebait", "shut up", "trash", "your code", "nig**", "b1tch")
+        for cue in ("bend over", "rage bait", "ragebait", "shut up", "trash", "your code", "nig**", "b1tch", "bikini")
     ):
         bad_score += 3
 
-    if bad_score >= 3 and bad_score >= good_score:
+    # Don't flip into warm_nice just because someone sarcastically says "good" right after roasting/baiting
+    if bad_score >= 3 or (len(bad_hist) >= 2 and not any(w in words_now for w in ("thanks", "thank", "please", "salam", "sorry"))):
         mode = "roast_edgy"
-    elif good_score >= 3 and not bad_now:
+    elif good_score >= 3 and not bad_now and not bad_hist:
         mode = "warm_nice"
     elif slang_score >= 3 or "!" in user_text or CUSTOM_EMOTE_RE.search(user_text):
         mode = "hype_slang"

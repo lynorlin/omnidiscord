@@ -178,7 +178,7 @@ class OpenAICompatibleProvider:
                 "model": self.model,
                 "messages": full_msgs,
                 "max_tokens": effective_max,
-                "temperature": 0.8,
+                "temperature": 0.9,
             }
         )
         choice = (data.get("choices") or [{}])[0]

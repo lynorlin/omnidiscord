@@ -22,10 +22,13 @@ def test_anti_slop_sanitizer_strips_robotic_filler() -> None:
     assert "that level role is sitting too high" in cleaned.lower()
     assert sanitize_human_reply("I work way harder than you bro.", casing_style="lowercase").startswith("I ")
     assert sanitize_human_reply("i appreciate that bro, i'm on it.", force_natural_case=True) == "I appreciate that bro, I'm on it."
+    no_support = sanitize_human_reply("yeah blyat vibes on, fire away if you need anything!", casing_style="lowercase")
+    assert "fire away" not in no_support.lower()
 
 
 def test_stub_detector_catches_one_word_fragments() -> None:
     assert is_low_effort_stub("i", "type a full sentence")
+    assert is_low_effort_stub("yep", "blyat")
     assert is_low_effort_stub("by", "how")
     assert is_low_effort_stub("i work", "how are you working")
     assert not is_low_effort_stub("yo what's good", "yo")
@@ -72,9 +75,13 @@ def test_chat_prompt_respects_mirror_and_turn_vibe() -> None:
     prompt_roast = build_chat_system_prompt(
         "The Homies", cfg, style, is_privileged=False, ambient_context="uzaif: yo where is everyone", turn_vibe=roast_turn
     )
-    assert "ROAST / BAD WORDS" in prompt_roast
+    assert "ROAST / CHAOS" in prompt_roast
     assert "fr, ngl" in prompt_roast
 
     nice_turn = analyze_turn_vibe("hey bro thank you, appreciate you!")
     prompt_nice = build_chat_system_prompt("The Homies", cfg, style, is_privileged=False, turn_vibe=nice_turn)
     assert "ZERO bad words" in prompt_nice
+
+    demon_cfg = GuildSettings(guild_id=1, persona_preset="chaos_demon", profanity_mode="unfiltered_vibe")
+    prompt_demon = build_chat_system_prompt("The Homies", demon_cfg, style, is_privileged=False, turn_vibe=roast_turn)
+    assert "UNHINGED CHAOTIC DEMON MODE" in prompt_demon

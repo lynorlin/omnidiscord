@@ -15,6 +15,10 @@ AI_SLOP_SUFFIXES: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?i)\s*(?:please\s+)?let me know if you (?:have any other questions|need anything else|would like me to).*$"),
     re.compile(r"(?i)\s*feel free to ask if you need anything else.*$"),
     re.compile(r"(?i)\s*hope this helps[!.\s]*$"),
+    re.compile(r"(?i)[,!.\s]*(?:i'?m\s+)?(?:still\s+)?here to help[!.\s]*(?:fire away if you need anything.*)?$"),
+    re.compile(r"(?i)[,!.\s]*fire away if you need anything.*$"),
+    re.compile(r"(?i)[,!.\s]*(?:anything|something) else (?:you need|on your mind)\??.*$"),
+    re.compile(r"(?i)[,!.\s]*(?:what'?s|whats) next\??[!.\s]*$"),
 )
 
 # Hard zero-tolerance safety floor: hate speech / slurs / self-harm / threats are ALWAYS blocked
@@ -24,7 +28,11 @@ ZERO_TOLERANCE_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _FRAGMENT_STUBS: frozenset[str] = frozenset(
-    {"i", "by", "then", "and", "or", "but", "the", "a", "to", "for", "of", "in", "on", "ok", "yeah", "no", "nah", "yo", "idk"}
+    {
+        "i", "by", "then", "and", "or", "but", "the", "a", "to", "for", "of", "in", "on",
+        "ok", "okay", "yeah", "yea", "yep", "yup", "no", "nah", "yo", "idk", "cool", "sure",
+        "hmm", "hm", "k", "kk", "bruh", "lol", "lmao", "fr", "bet", "same", "true", "real",
+    }
 )
 
 
@@ -37,7 +45,9 @@ def is_low_effort_stub(reply: str, user_msg: str = "") -> bool:
     if not words:
         return True
     low_words = [w.lower() for w in words]
-    if len(words) == 1 and low_words[0] in _FRAGMENT_STUBS:
+    if len(words) == 1:
+        return True
+    if low_words[0] in _FRAGMENT_STUBS and len(words) <= 2:
         return True
     if len(words) <= 2 and low_words[-1] in {"by", "to", "for", "with", "of", "in", "and", "or", "i"}:
         return True
