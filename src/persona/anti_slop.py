@@ -35,11 +35,37 @@ _FRAGMENT_STUBS: frozenset[str] = frozenset(
     }
 )
 
+_CARTOON_RP_RE = re.compile(
+    r"(?i)\b(?:feral\s+goblin|digital\s+demon|crawled\s+out\s+of\s+your\s+monitor|steal\s+your\s+ram|"
+    r"eating\s+(?:the\s+|your\s+)?keyboard|summon\s+the\s+void|npc\s+who\s+ran\s+out\s+of\s+battery|"
+    r"i\s+am\s+a\s+(?:server\s+)?bot|just\s+me\s+and\s+the\s+code|silk\s+pillowcase)\b"
+)
+
+
+def has_cringe_ai_rp(text: str) -> bool:
+    """Detect fake cartoon demon/bot RP clichés so we can regenerate a real human reply."""
+    return bool(text and _CARTOON_RP_RE.search(text))
+
+
+def split_human_bubbles(text: str) -> list[str]:
+    """Split optional double-text (`||` or two short paragraphs) into at most 2 natural Discord messages."""
+    raw = text.strip()
+    if not raw:
+        return []
+    parts = [p.strip() for p in re.split(r"\s*\|\|\s*", raw) if p.strip()]
+    if len(parts) == 1 and "\n\n" in raw and len(raw) <= 220 and "```" not in raw:
+        nl_parts = [p.strip() for p in raw.split("\n\n") if p.strip()]
+        if 2 <= len(nl_parts) <= 2:
+            parts = nl_parts
+    return parts[:2]
+
 
 def is_low_effort_stub(reply: str, user_msg: str = "") -> bool:
     """Detect broken 1-2 word LLM brain-farts so we can retry automatically for a full human answer."""
-    stripped = reply.strip()
+    stripped = reply.replace("||", " ").strip()
     if not stripped:
+        return True
+    if has_cringe_ai_rp(stripped):
         return True
     words = re.findall(r"[A-Za-z0-9']+", stripped)
     if not words:
@@ -136,14 +162,13 @@ def sanitize_human_reply(
         cleaned = re.sub(r"(^|[\s(])i(?=['’]|\b)", r"\1I", cleaned)
         if cleaned and cleaned[0].islower():
             cleaned = cleaned[0].upper() + cleaned[1:]
-    # Match casual lowercase start only if it's a multi-word line and not standalone pronoun "I "
-    elif (
-        casing_style == "lowercase"
-        and 12 <= len(cleaned) <= 240
-        and "```" not in cleaned
-        and not cleaned.startswith(("I ", "I'", "I’"))
-    ):
-        cleaned = cleaned[:1].lower() + cleaned[1:]
+    # Match casual lowercase group-chat typing naturally
+    elif casing_style in {"lowercase", "mixed"} and len(cleaned) <= 220 and "```" not in cleaned:
+        if not cleaned.startswith(("I ", "I'", "I’")):
+            cleaned = cleaned[:1].lower() + cleaned[1:]
+        # Drop stiff single trailing period at end of casual single-line chat
+        if cleaned.endswith(".") and not cleaned.endswith("...") and cleaned.count(".") == 1:
+            cleaned = cleaned[:-1]
 
     safe, guarded = enforce_safety_floor(cleaned)
     if not safe:

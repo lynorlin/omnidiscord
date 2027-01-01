@@ -29,6 +29,8 @@ SLANG_HINTS: frozenset[str] = frozenset(
         "bhai", "yaar", "yara", "kya", "kyah", "wallah", "walai", "inshallah", "mashallah",
         "kahwa", "chai", "noon", "wazwan", "scene", "scenes", "janab", "bhaiji", "koshur",
         "trath", "chup", "shukriya", "habibi", "salam", "alaikum", "xd", "frfr",
+        "lwk", "icl", "gng", "fytb", "wdym", "npc", "chopped", "clapped", "delulu",
+        "trippin", "tweaking", "unemployed", "shitpost", "boredd", "bored",
     }
 )
 
@@ -36,8 +38,9 @@ BAD_WORDS: frozenset[str] = frozenset(
     {
         "fuck", "fucking", "fucked", "fuxk", "fuxkjng", "shit", "shi", "bullshit", "bs",
         "bitch", "b1tch", "bitches", "ass", "asshole", "damn", "hell", "crap", "pissed",
-        "dick", "bastard", "mf", "motherfucker", "stfu", "sybau", "idiot", "stupid", "dumb",
-        "dumbass", "clown", "trash", "loser", "braindead", "brokey", "wtf", "tf", "sucks",
+        "dick", "bastard", "mf", "motherfucker", "stfu", "sybau", "ts", "pmo",
+        "idiot", "stupid", "dumb", "dumbass", "clown", "trash", "loser", "braindead",
+        "brokey", "wtf", "tf", "sucks", "shitlopp", "cringe", "ew",
         "blyat", "cyka", "suka", "kurwa", "harami", "kutta", "chutiya", "gandu", "lodu",
         "mc", "bc", "bozo", "mid", "bikini",
     }

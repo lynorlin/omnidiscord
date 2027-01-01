@@ -75,16 +75,27 @@ def test_chat_prompt_respects_mirror_and_turn_vibe() -> None:
     prompt_roast = build_chat_system_prompt(
         "The Homies", cfg, style, is_privileged=False, ambient_context="uzaif: yo where is everyone", turn_vibe=roast_turn
     )
-    assert "ROAST / CHAOS" in prompt_roast
+    assert "ROAST / UNHINGED" in prompt_roast
     assert "fr, ngl" in prompt_roast
 
     nice_turn = analyze_turn_vibe("hey bro thank you, appreciate you!")
     prompt_nice = build_chat_system_prompt("The Homies", cfg, style, is_privileged=False, turn_vibe=nice_turn)
-    assert "ZERO bad words" in prompt_nice
+    assert "drop mean swearing completely" in prompt_nice
 
     demon_cfg = GuildSettings(guild_id=1, persona_preset="chaos_demon", profanity_mode="unfiltered_vibe")
     prompt_demon = build_chat_system_prompt("The Homies", demon_cfg, style, is_privileged=False, turn_vibe=roast_turn)
-    assert "UNHINGED CHAOTIC DEMON MODE" in prompt_demon
+    assert "UNHINGED REAL HUMAN MODE" in prompt_demon
+
+
+def test_human_gc_bubbles_and_rp_guard() -> None:
+    from src.persona import has_cringe_ai_rp, split_human_bubbles
+
+    assert has_cringe_ai_rp("im the actual demon who crawled out of your monitor to steal your ram")
+    assert not has_cringe_ai_rp("mf telling me not to reply while @ing me in dead chat")
+    assert split_human_bubbles("nah ts is wild || who let u cook bro 💀") == [
+        "nah ts is wild",
+        "who let u cook bro 💀",
+    ]
 
 
 def test_human_speech_formatter_and_voice_prompt() -> None:

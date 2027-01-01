@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import random
@@ -38,6 +39,7 @@ from src.persona import (
     build_operator_system_prompt,
     is_low_effort_stub,
     sanitize_human_reply,
+    split_human_bubbles,
 )
 from src.persona.style_profiler import decode_slang_list
 from src.security import (
@@ -107,6 +109,76 @@ class OperatorCog(commands.Cog):
         self._limit_notified_at: dict[tuple[int, int], float] = {}
         self._last_ambient_react_at: dict[int, float] = {}
         self._reactions_enabled: dict[int, bool] = {}
+        self._last_bot_spoke_at: dict[int, float] = {}
+        self._last_convo_partner: dict[int, tuple[int, float]] = {}
+        self._unanswered_lurks: dict[int, int] = defaultdict(int)
+        self._lurk_enabled: dict[int, bool] = {}
+
+    async def _describe_message_context(self, message: discord.Message, cleaned: str) -> str:
+        """Enrich message text with replied-to snippets, GIFs, images, or stickers."""
+        parts: list[str] = []
+        if message.reference and message.reference.message_id:
+            ref_msg = message.reference.resolved
+            if not isinstance(ref_msg, discord.Message):
+                with contextlib.suppress(discord.HTTPException):
+                    ref_msg = await message.channel.fetch_message(message.reference.message_id)
+            if isinstance(ref_msg, discord.Message):
+                ref_snippet = (ref_msg.content or "").strip()[:100]
+                if not ref_snippet and ref_msg.attachments:
+                    ref_snippet = "[sent an attachment/gif]"
+                elif not ref_snippet and ref_msg.stickers:
+                    ref_snippet = f"[sticker: {ref_msg.stickers[0].name}]"
+                if ref_snippet:
+                    parts.append(f"[replying to {ref_msg.author.display_name}: {ref_snippet}]")
+
+        body = cleaned.strip()
+        if any(ext in body.lower() for ext in (".gif", "tenor.com", "giphy.com")):
+            parts.append("[sent a gif]")
+        for att in message.attachments[:2]:
+            fname = att.filename.lower()
+            if fname.endswith(".gif"):
+                parts.append("[sent a gif]")
+            elif fname.endswith((".png", ".jpg", ".jpeg", ".webp")):
+                parts.append("[sent an image]")
+        for st in message.stickers[:1]:
+            parts.append(f"[sent sticker: {st.name}]")
+
+        if body:
+            parts.append(body)
+        return " ".join(parts).strip() or "hey"
+
+    def _should_lurk_reply(self, message: discord.Message, cleaned: str) -> bool:
+        """Decide when koshur boi should jump into group chat organically without an explicit @ping."""
+        if message.guild is None or not self._lurk_enabled.get(message.guild.id, True):
+            return False
+        if not isinstance(message.channel, discord.TextChannel):
+            return False
+        ch_low = message.channel.name.lower()
+        if any(k in ch_low for k in ("rule", "guide", "ticket", "mod", "log", "role", "verify", "announce")):
+            return False
+
+        now = time.monotonic()
+        ch_id = message.channel.id
+        partner_id, partner_ts = self._last_convo_partner.get(ch_id, (0, 0.0))
+        if partner_id == message.author.id and (now - partner_ts) <= 32.0 and cleaned:
+            return True
+
+        if self._unanswered_lurks[ch_id] >= 1:
+            return False
+        if (now - self._last_bot_spoke_at.get(ch_id, 0.0)) < 65.0:
+            return False
+
+        low = cleaned.lower()
+        hooks = (
+            "bored", "boredd", "dead chat", "dead server", "anyone up", "anyone here",
+            "wassup", "rage bait", "ragebait", "ain't gonna work", "this bot", "koshur",
+            "what u think", "wtf", "bruh", "sybau",
+        )
+        if any(h in low for h in hooks):
+            return True
+        if (message.attachments or ".gif" in low) and len(self._ambient_buffers[ch_id]) >= 2:
+            return random.random() < 0.35
+        return False
 
     def _pick_guild_emotes(self, guild: discord.Guild, limit: int = 8) -> list[str]:
         """Return a varied sample of live custom server emojis so the bot doesn't spam one emote."""
@@ -407,6 +479,21 @@ class OperatorCog(commands.Cog):
             f"Organic server emoji reactions turned **{'ON' if enabled else 'OFF'}**.", ephemeral=True
         )
 
+    @persona_group.command(name="lurk", description="Toggle whether koshur boi organically jumps into dead or spicy chat without a ping.")
+    async def persona_lurk(self, interaction: discord.Interaction, enabled: bool) -> None:
+        assert interaction.guild is not None
+        auth = _make_auth_ctx(interaction)
+        async with self.bot.db.session() as session:
+            gcfg = await get_or_create_guild(session, interaction.guild.id)
+            ok, reason = is_operator_authorized(auth, self.bot.settings, gcfg)
+            if not ok:
+                await interaction.response.send_message(reason, ephemeral=True)
+                return
+        self._lurk_enabled[interaction.guild.id] = enabled
+        await interaction.response.send_message(
+            f"Organic chat jump-ins turned **{'ON' if enabled else 'OFF'}**.", ephemeral=True
+        )
+
     async def _run_member_banter_cmd(
         self,
         interaction: discord.Interaction,
@@ -669,17 +756,20 @@ class OperatorCog(commands.Cog):
     async def on_message(self, message: discord.Message) -> None:
         if message.author.bot or self.bot.user is None:
             return
-        if message.guild is not None and message.content and not message.content.startswith(("/", "!")):
+        if message.guild is not None and (message.content or message.attachments or message.stickers) and not message.content.startswith(("/", "!")):
             gid = message.guild.id
-            clean_ambient = re.sub(r"<@!?\d+>", "", message.content).strip()
+            clean_ambient = re.sub(r"<@!?\d+>", "", message.content or "").strip()
             if clean_ambient and len(clean_ambient.split()) >= 2:
                 self._style_buffers[gid].append(clean_ambient[:200])
                 self._style_msg_counts[gid] += 1
             if clean_ambient:
                 self._member_vibes[(gid, message.author.id)].append(clean_ambient[:180])
                 if self.bot.user not in message.mentions:
+                    ambient_entry = clean_ambient[:140]
+                    if message.attachments:
+                        ambient_entry = f"{ambient_entry} [attachment]".strip()
                     self._ambient_buffers[message.channel.id].append(
-                        wrap_untrusted_context(message.author.display_name, clean_ambient[:140])
+                        wrap_untrusted_context(message.author.display_name, ambient_entry)
                     )
                     amb_vibe = analyze_turn_vibe(
                         clean_ambient,
@@ -702,8 +792,14 @@ class OperatorCog(commands.Cog):
                         prof.top_emotes_json = json.dumps(snap.top_emotes)
                         prof.sample_count = snap.sample_count
 
-        if self.bot.user not in message.mentions and message.guild is not None:
-            return
+        cleaned_raw = re.sub(rf"<@!?{self.bot.user.id}>", "", message.content or "").strip()
+        explicit_ping = self.bot.user in message.mentions
+        organic_lurk = False
+        if not explicit_ping and message.guild is not None:
+            if not cleaned_raw.startswith(("/", "!")) and self._should_lurk_reply(message, cleaned_raw):
+                organic_lurk = True
+            else:
+                return
 
         if message.id in getattr(self.bot, "_vc_handled_ids", ()):
             return
@@ -714,14 +810,13 @@ class OperatorCog(commands.Cog):
             speech_cog is not None
             and hasattr(speech_cog, "should_handle_vc_message")
             and speech_cog.should_handle_vc_message(message)
+            and not looks_like_operator_command(cleaned_raw)
         ):
-            raw_probe = re.sub(rf"<@!?{self.bot.user.id}>", "", message.content).strip() if self.bot.user else message.content
-            if not looks_like_operator_command(raw_probe):
-                return
+            return
 
-        cleaned = re.sub(rf"<@!?{self.bot.user.id}>", "", message.content).strip()
-        if not cleaned:
-            cleaned = "hey"
+        cleaned = await self._describe_message_context(message, cleaned_raw)
+        if not explicit_ping and organic_lurk and looks_like_operator_command(cleaned_raw):
+            return
 
         auth = _make_auth_ctx(message)
         if message.guild is None:
@@ -743,11 +838,12 @@ class OperatorCog(commands.Cog):
             )
             ok, reason = is_public_ai_authorized(auth, self.bot.settings, gcfg)
             if not ok:
-                await message.reply(reason, mention_author=False)
+                if explicit_ping:
+                    await message.reply(reason, mention_author=False)
                 return
 
             is_priv, _ = is_operator_authorized(auth, self.bot.settings, gcfg)
-            if looks_like_operator_command(cleaned):
+            if explicit_ping and looks_like_operator_command(cleaned_raw):
                 if not is_priv:
                     await message.reply(
                         "Only admins with Administrator power or the server owner can change server channels, roles, or settings.",
@@ -771,8 +867,10 @@ class OperatorCog(commands.Cog):
                         await message.reply((err_or_text or "No actionable steps were generated.")[:1900], mention_author=False)
                     return
 
-            blocked_personal, refusal = check_off_topic_personal_work(cleaned, is_priv)
+            blocked_personal, refusal = check_off_topic_personal_work(cleaned_raw, is_priv)
             if blocked_personal:
+                if organic_lurk:
+                    return
                 await self.bot.budget_limiter.record_usage(
                     session, message.guild.id, message.author.id, self.bot.settings.ai_provider,
                     self.bot.settings.ai_model, 0, 0, blocked_reason="off_topic_personal_work"
@@ -784,6 +882,8 @@ class OperatorCog(commands.Cog):
                 session, message.guild.id, message.author.id, is_privileged=is_priv, prompt_text=cleaned
             )
             if not budget.allowed:
+                if organic_lurk:
+                    return
                 await self.bot.budget_limiter.record_usage(
                     session, message.guild.id, message.author.id, self.bot.settings.ai_provider,
                     self.bot.settings.ai_model, 0, 0, blocked_reason="rate_or_budget"
@@ -834,7 +934,7 @@ class OperatorCog(commands.Cog):
                 [*list(self._style_buffers[message.guild.id])[-25:], *[ln.split(": ", 1)[-1] for ln in ambient_lines]]
             )
             turn_vibe = analyze_turn_vibe(
-                cleaned,
+                cleaned_raw or cleaned,
                 user_recent=list(self._member_vibes[(message.guild.id, message.author.id)]),
                 channel_recent=ambient_lines,
             )
@@ -876,16 +976,16 @@ class OperatorCog(commands.Cog):
                     force_natural_case=force_clean_case,
                 )
 
-                # Quality retry: never send a broken 1-word / 2-word fragment back to Discord
-                if is_low_effort_stub(reply, cleaned):
+                # Quality retry: never send broken 1-word stubs or fake cartoon RP
+                if is_low_effort_stub(reply, cleaned_raw):
                     retry_sys = (
                         f"{sys_prompt}\n\n"
-                        "CRITICAL FIX: Your previous draft was way too short or a broken stub. "
-                        "Write 1 to 2 unhinged, full sentences (minimum 10 words) tearing into them or riffing off chat—never reply with one word."
+                        "CRITICAL FIX: Never write a 1-word stub or fake cartoon goblin/monitor RP. "
+                        "Write 1 to 2 sharp, natural Discord sentences like a real person talking in GC."
                     )
                     retry_resp = await self.bot.ai_provider.chat(
                         retry_sys,
-                        [*messages_payload, {"role": "user", "content": f"Answer properly in full unhinged sentences, not 1 word: {cleaned}"}],
+                        [*messages_payload, {"role": "user", "content": f"Reply naturally in GC (no RP/1-word stub): {cleaned}"}],
                         max(budget.max_output_tokens, 420),
                     )
                     in_tok += retry_resp.input_tokens
@@ -896,10 +996,10 @@ class OperatorCog(commands.Cog):
                         casing_style=style.casing_style,
                         force_natural_case=force_clean_case,
                     )
-                    if not is_low_effort_stub(retry_reply, cleaned) or len(retry_reply.split()) > len(reply.split()):
+                    if not is_low_effort_stub(retry_reply, cleaned_raw) or len(retry_reply.split()) > len(reply.split()) and not is_low_effort_stub(retry_reply):
                         reply = retry_reply
-                    if is_low_effort_stub(reply, cleaned):
-                        reply = "bro really dropped dry 2-word static thinking i was gonna take that seriously—type an actual thought before pinging me."
+                    if is_low_effort_stub(reply, cleaned_raw):
+                        reply = "bro typing dry static thinking anyone's gonna hype that up 😭 say something real"
 
             await self.bot.budget_limiter.record_usage(
                 session,
@@ -913,6 +1013,7 @@ class OperatorCog(commands.Cog):
 
             reply = neutralize_mass_pings(reply, allow_role_pings=False)
             reply = self.bot.scrubber.scrub(reply)
+            bubbles = split_human_bubbles(reply) or [reply]
 
             await append_conversation_memory(
                 session, message.guild.id, message.channel.id, message.author.id,
@@ -920,10 +1021,24 @@ class OperatorCog(commands.Cog):
             )
             await append_conversation_memory(
                 session, message.guild.id, message.channel.id, self.bot.user.id,
-                "koshur boi", "assistant", reply
+                "koshur boi", "assistant", " ".join(bubbles)
             )
 
-        await message.reply(reply[:1900], mention_author=False)
+        now_spoken = time.monotonic()
+        self._last_bot_spoke_at[message.channel.id] = now_spoken
+        self._last_convo_partner[message.channel.id] = (message.author.id, now_spoken)
+        self._unanswered_lurks[message.channel.id] = 1 if organic_lurk else 0
+
+        async with message.channel.typing():
+            await asyncio.sleep(min(1.15, 0.4 + len(bubbles[0]) * 0.015))
+        if explicit_ping:
+            await message.reply(bubbles[0][:1900], mention_author=False)
+        else:
+            await message.channel.send(bubbles[0][:1900])
+        if len(bubbles) > 1:
+            async with message.channel.typing():
+                await asyncio.sleep(min(1.2, 0.45 + len(bubbles[1]) * 0.018))
+            await message.channel.send(bubbles[1][:1900])
 
 
 async def setup(bot) -> None:
