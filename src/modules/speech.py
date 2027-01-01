@@ -61,6 +61,20 @@ _VC_SPEAK_LOCKS: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 log = logging.getLogger("omnidiscord")
 
 
+def _resolve_ffmpeg_exe() -> str | None:
+    """Find system `ffmpeg` first, or fall back to bundled `imageio-ffmpeg` on Windows/macOS."""
+    sys_exe = shutil.which("ffmpeg")
+    if sys_exe:
+        return sys_exe
+    try:
+        import imageio_ffmpeg  # type: ignore[import-not-found]
+
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+        return str(bundled) if bundled and Path(bundled).exists() else None
+    except Exception:
+        return None
+
+
 def _split_speech_chunks(text: str, max_chars: int = 380) -> list[str]:
     """Split long speech cleanly along sentence/clause boundaries so nothing gets cut off."""
     cleaned = text.strip()
@@ -181,7 +195,8 @@ async def speak_text_in_channel(
     interrupt: bool = False,
 ) -> tuple[bool, str]:
     """Synthesize clean human-sounding speech chunks and play them completely inside a voice channel."""
-    if shutil.which("ffmpeg") is None:
+    ffmpeg_exe = _resolve_ffmpeg_exe()
+    if ffmpeg_exe is None:
         return (
             False,
             "TTS audio generated, but `ffmpeg` isn't installed on this machine yet for live voice-channel playback.",
@@ -236,7 +251,7 @@ async def speak_text_in_channel(
 
                 chunk_len = len(chunks[chunk_idx]) if chunk_idx < len(chunks) else 200
                 timeout_sec = max(35.0, chunk_len * 0.14 + 15.0)
-                vc.play(discord.FFmpegPCMAudio(str(audio_path)), after=_after)
+                vc.play(discord.FFmpegPCMAudio(str(audio_path), executable=ffmpeg_exe), after=_after)
                 await asyncio.wait_for(done_event.wait(), timeout=timeout_sec)
                 if play_errors:
                     raise play_errors[0]
@@ -324,7 +339,7 @@ class SpeechCog(commands.Cog):
         log.info(
             "SpeechCog ready: has_dave=%s, ffmpeg=%s, whisper_mode=%s",
             getattr(vc_mod, "has_dave", False),
-            bool(shutil.which("ffmpeg")),
+            bool(_resolve_ffmpeg_exe()),
             self.bot.settings.whisper_mode,
         )
 
